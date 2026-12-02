@@ -2040,6 +2040,15 @@ async function spotifyGet(endpoint, accessToken, params = {}, _retries = 0) {
     return spotifyGet(endpoint, accessToken, params, _retries + 1);
   }
 
+  // Spotify's edge returns transient 5xx (2026-12-02: 503 "Turnstile
+  // Unavailable") that clear within seconds; retry rather than fail the run.
+  if (res.status >= 500 && _retries < 3) {
+    const wait = [5, 15, 45][_retries];
+    log(`Spotify ${res.status} on ${endpoint}, retrying in ${wait}s... (attempt ${_retries + 1}/3)`);
+    await new Promise((r) => setTimeout(r, wait * 1000));
+    return spotifyGet(endpoint, accessToken, params, _retries + 1);
+  }
+
   if (!res.ok) {
     const text = await res.text();
     throw new Error(`Spotify API ${endpoint} failed (${res.status}): ${text}`);
