@@ -2749,6 +2749,21 @@ async function main() {
     await applyRatingFlags(runHistoryEarly);
 
     // 0c. Load disk caches (artist tags + similar artists)
+    // Every lookup below treats a failed Last.fm call as "no results", so an
+    // account-level refusal (since 2026-12 the API returns 403 "Pro Required")
+    // produced 2-track playlists on green runs. Check once up front and stop
+    // before any playlist is touched.
+    if (LASTFM_API_KEY) {
+      const probe = await fetch(
+        `https://ws.audioscrobbler.com/2.0/?method=artist.getSimilar&artist=Radiohead&limit=1&api_key=${LASTFM_API_KEY}&format=json`,
+        { signal: AbortSignal.timeout(15000) }
+      );
+      if (probe.status === 401 || probe.status === 403) {
+        const body = (await probe.text()).slice(0, 200);
+        throw new Error(`Last.fm API refused (${probe.status}): ${body}. Not updating playlists.`);
+      }
+    }
+
     await Promise.all([loadArtistTagCache(), loadArtistSimilarCache(), loadArtistTopTracksCache(), loadTrackUriCache()]);
 
     // 1. Find seeds: recent listening that matches your album collection
