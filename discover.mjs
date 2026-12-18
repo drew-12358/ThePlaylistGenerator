@@ -97,15 +97,17 @@ const MODE_CONFIG = {
     artistDiscoveryBudget: 0.5,
     // Measured per-song ranges from singingcarrots.com. Songs whose melody
     // tops out above `high` are dropped; unknown ranges are left to Claude.
-    // No lower limit: the listener can go below A2.
-    vocalRange: { high: "A4" },
+    // No lower limit: the listener can go below A2. Ranges are the song's
+    // single highest note, and Pearl Jam's Black (B2-D5) is comfortable, so
+    // the hard cut sits at D5; Claude judges how long a song stays up high.
+    vocalRange: { high: "D5" },
     decadeTargets: { "70s": 0.08, "80s": 0.20, "90s": 0.20, "00s": 0.20, "10s": 0.20, "20s": 0.12 },
     description: "Songs in a baritone's range, curated by AI.",
     // Target range comes from songs the listener can sing: Dock of the Bay
     // (sung ~E3-G4), Eddie Vedder, Teddy Swims' Make You Feel My Love, Chris
     // Whitley's Dirt Floor. No per-song range data exists, so this is the
     // curator's judgement, not a measurement.
-    tagline: "songs a baritone can comfortably sing along to — melody peaking no higher than about A4 (low notes are fine), in the territory of Otis Redding's Dock of the Bay, Eddie Vedder, Teddy Swims and Chris Whitley's Dirt Floor. Cut tracks whose vocal sits high (sustained tenor belting, falsetto-led, or screamed vocals), even if they are otherwise good fits. Tracks with a measured vocal range are known to fit; prefer them over tracks marked vocal range: unknown, and judge unknown ones by the singer",
+    tagline: "songs a baritone can comfortably sing along to — melody mostly at or below about A4, with only brief peaks up to D5 like Pearl Jam's Black (low notes are fine), in the territory of Otis Redding's Dock of the Bay, Eddie Vedder, Teddy Swims and Chris Whitley's Dirt Floor. Cut tracks whose vocal sits high (sustained tenor belting, falsetto-led, or screamed vocals), even if they are otherwise good fits. Tracks with a measured vocal range are known to fit; prefer them over tracks marked vocal range: unknown, and judge unknown ones by the singer",
   },
   chill: {
     playlistName: "Discovery Chill",
