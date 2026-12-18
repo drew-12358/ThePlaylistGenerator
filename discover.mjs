@@ -40,6 +40,7 @@ const ARTIST_TAGS_CACHE_PATH = join(CONFIG_DIR, "artist-tags-cache.json");
 const ARTIST_SIMILAR_CACHE_PATH = join(CONFIG_DIR, "artist-similar-cache.json");
 const ARTIST_TOP_TRACKS_CACHE_PATH = join(CONFIG_DIR, "artist-top-tracks-cache.json");
 const TRACK_URI_CACHE_PATH = join(CONFIG_DIR, "track-uri-cache.json");
+const SONG_RANGE_CACHE_PATH = join(CONFIG_DIR, "song-range-cache.json");
 const SKIPS_PATH = join(CONFIG_DIR, "skips.json");
 const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const REDIRECT_PORT = 8765;
@@ -94,13 +95,16 @@ const MODE_CONFIG = {
     genreAllowlist: null,
     seedGenreBlocklist: HARD_TAGS,
     artistDiscoveryBudget: 0.5,
+    // Measured per-song ranges from singingcarrots.com. Songs whose melody
+    // tops out above `high` are dropped; unknown ranges are left to Claude.
+    vocalRange: { low: "A2", high: "A4" },
     decadeTargets: { "70s": 0.08, "80s": 0.20, "90s": 0.20, "00s": 0.20, "10s": 0.20, "20s": 0.12 },
     description: "Songs in a baritone's range, curated by AI.",
     // Target range comes from songs the listener can sing: Dock of the Bay
     // (sung ~E3-G4), Eddie Vedder, Teddy Swims' Make You Feel My Love, Chris
     // Whitley's Dirt Floor. No per-song range data exists, so this is the
     // curator's judgement, not a measurement.
-    tagline: "songs a baritone can comfortably sing along to — melody mostly between about A2 and G4, peaking no higher than about A4, in the territory of Otis Redding's Dock of the Bay, Eddie Vedder, Teddy Swims and Chris Whitley's Dirt Floor. Cut tracks whose vocal sits high (sustained tenor belting, falsetto-led, or screamed vocals), even if they are otherwise good fits",
+    tagline: "songs a baritone can comfortably sing along to — melody mostly between about A2 and G4, peaking no higher than about A4, in the territory of Otis Redding's Dock of the Bay, Eddie Vedder, Teddy Swims and Chris Whitley's Dirt Floor. Cut tracks whose vocal sits high (sustained tenor belting, falsetto-led, or screamed vocals), even if they are otherwise good fits. Tracks with a measured vocal range are known to fit; prefer them over tracks marked vocal range: unknown, and judge unknown ones by the singer",
   },
   chill: {
     playlistName: "Discovery Chill",
@@ -584,6 +588,46 @@ async function getArtistSimilar(artistName, limit = 15) {
   const artists = related.map((a, i) => ({ name: a.name, match: 1 - i / related.length }));
   artistSimilarCache.set(key, artists);
   return artists;
+}
+
+// Song vocal range from singingcarrots.com, e.g. "Vocal range: E3-G4".
+// Pages are addressed by an artist-title slug. Found ranges never change and
+// are cached forever; misses are retried after CACHE_TTL_MS.
+const NOTE_INDEX = { C: 0, "C#": 1, D: 2, "D#": 3, E: 4, F: 5, "F#": 6, G: 7, "G#": 8, A: 9, "A#": 10, B: 11 };
+function noteNumber(note) {
+  const m = /^([A-G]#?)(\d)$/.exec(note);
+  return m ? (Number(m[2]) + 1) * 12 + NOTE_INDEX[m[1]] : null;
+}
+
+let _songRangeCache = null;
+let _scLastCall = 0;
+async function songVocalRange(artist, track) {
+  _songRangeCache ??= (await loadJson(SONG_RANGE_CACHE_PATH)) || {};
+  const key = fuzzyKey(artist, track);
+  const hit = _songRangeCache[key];
+  if (hit && (hit.range || Date.now() - hit.fetchedAt < CACHE_TTL_MS)) return hit.range;
+
+  const wait = _scLastCall + 1000 - Date.now();
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  _scLastCall = Date.now();
+  const slug = key.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  let range = null;
+  try {
+    const res = await fetch(`https://singingcarrots.com/song?song=${slug}`, { signal: AbortSignal.timeout(15000) });
+    if (res.status !== 200 && res.status !== 404) return null; // transient: don't cache
+    if (res.ok) {
+      const m = /Vocal range:\s*(?:<[^>]*>\s*)*([A-G]#?\d)\s*-\s*([A-G]#?\d)/.exec(await res.text());
+      if (m) range = { low: m[1], high: m[2] };
+    }
+  } catch {
+    return null;
+  }
+  _songRangeCache[key] = { range, fetchedAt: Date.now() };
+  return range;
+}
+
+async function saveSongRangeCache() {
+  if (_songRangeCache) await saveJson(SONG_RANGE_CACHE_PATH, _songRangeCache);
 }
 
 // Deezer's artist radio: tracks from the artist and similar artists, in the
@@ -2418,7 +2462,8 @@ async function curatePlaylist(resolvedTracks, claudeApiKey, targetCount, runHist
     const genres = t.genres?.length > 0 ? ` | genre: ${t.genres.join(", ")}` : "";
     const vibe = RECENT_SOURCES.has(t.seedSource) ? "recent" : "library";
     const pop = t.popularity != null ? ` | popularity: ${t.popularity}` : "";
-    return `${i + 1}. ${t.artist} — ${t.name} | album: ${t.album || "?"} (${t.year || "?"}) | match: ${matchPct} | seed: ${t.similarTo || t.seedInfo || "?"} | vibe: ${vibe}${pop}${genres}`;
+    const range = MODE.vocalRange ? ` | vocal range: ${t.vocalRange ? `${t.vocalRange.low}-${t.vocalRange.high}` : "unknown"}` : "";
+    return `${i + 1}. ${t.artist} — ${t.name} | album: ${t.album || "?"} (${t.year || "?"}) | match: ${matchPct} | seed: ${t.similarTo || t.seedInfo || "?"} | vibe: ${vibe}${pop}${range}${genres}`;
   }).join("\n");
 
   const dt = MODE.decadeTargets;
@@ -2821,7 +2866,24 @@ async function main() {
     const rawTarget = MODE.genreAllowlist
       ? Math.round(trackCount * 6)
       : Math.max(Math.round(trackCount * 1.4), trackCount + 50);
-    const candidateTracks = await findCandidates(seeds, recentlyPlayed, tokens.access_token, rawTarget, excludeRuns, feedback, lastfmData);
+    let candidateTracks = await findCandidates(seeds, recentlyPlayed, tokens.access_token, rawTarget, excludeRuns, feedback, lastfmData);
+
+    if (MODE.vocalRange) {
+      const low = noteNumber(MODE.vocalRange.low);
+      const high = noteNumber(MODE.vocalRange.high);
+      const outOfRange = [];
+      for (const t of candidateTracks) t.vocalRange = await songVocalRange(t.artist, t.name);
+      await saveSongRangeCache();
+      candidateTracks = candidateTracks.filter((t) => {
+        if (!t.vocalRange) return true;
+        const fits = noteNumber(t.vocalRange.high) <= high && noteNumber(t.vocalRange.low) >= low;
+        if (!fits) outOfRange.push(`${t.artist} — ${t.name} (${t.vocalRange.low}-${t.vocalRange.high})`);
+        return fits;
+      });
+      const known = candidateTracks.filter((t) => t.vocalRange).length;
+      log(`Vocal range: ${known} measured in range, ${outOfRange.length} dropped as out of range, ${candidateTracks.length - known} unknown`);
+      for (const o of outOfRange.slice(0, 10)) log(`  out of range: ${o}`);
+    }
 
     log(`${candidateTracks.length} candidates ready for curation`);
 
