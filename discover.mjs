@@ -282,15 +282,20 @@ async function deezerArtist(artistName, path) {
 
 // MusicBrainz allows one request per second per client, and answers 503 when
 // busy even below that, so back off and retry. null means it never answered.
+// After 5 lookups in a row fail outright, stop asking for the rest of the run
+// rather than spend ~16s per artist on retries.
 let _mbLastCall = 0;
+let _mbFailStreak = 0;
 async function musicbrainzGet(url) {
+  if (_mbFailStreak >= 5) return null;
   for (let attempt = 0; attempt < 4; attempt++) {
-    const wait = _mbLastCall + 1100 * (attempt + 1) - Date.now();
+    const wait = _mbLastCall + 1100 * 2 ** attempt - Date.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     _mbLastCall = Date.now();
     const data = await getJson(url, { "User-Agent": "SpotifyDiscoveryEngine/1.0 (github.com/drew-12358/ThePlaylistGenerator)" });
-    if (data) return data;
+    if (data) { _mbFailStreak = 0; return data; }
   }
+  if (++_mbFailStreak === 5) log("  MusicBrainz not answering — skipping remaining tag lookups this run");
   return null;
 }
 
@@ -1643,9 +1648,12 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
   // that matches the hard-music allowlist, else cut. No allowlist = pass.
   if (MODE.genreAllowlist) {
     const before = candidates.length;
-    const filtered = candidates.filter((c) => tagsMatchAllowlist(c.genres, MODE.genreAllowlist));
+    // Artists whose tags couldn't be fetched stay in: they came from heavy
+    // seeds, and MusicBrainz throttling shouldn't empty the playlist.
+    const unknown = (c) => !artistTagCache.has(c.artist.toLowerCase());
+    const filtered = candidates.filter((c) => unknown(c) || tagsMatchAllowlist(c.genres, MODE.genreAllowlist));
     const cut = before - filtered.length;
-    log(`Genre filter [${mode}]: kept ${filtered.length}/${before} candidates (cut ${cut} that didn't match hard tags)`);
+    log(`Genre filter [${mode}]: kept ${filtered.length}/${before} candidates (cut ${cut} that didn't match hard tags, ${candidates.filter(unknown).length} untagged kept)`);
     candidates.length = 0;
     candidates.push(...filtered);
     if (candidates.length === 0) {
