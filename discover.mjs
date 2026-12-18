@@ -97,14 +97,15 @@ const MODE_CONFIG = {
     artistDiscoveryBudget: 0.5,
     // Measured per-song ranges from singingcarrots.com. Songs whose melody
     // tops out above `high` are dropped; unknown ranges are left to Claude.
-    vocalRange: { low: "A2", high: "A4" },
+    // No lower limit: the listener can go below A2.
+    vocalRange: { high: "A4" },
     decadeTargets: { "70s": 0.08, "80s": 0.20, "90s": 0.20, "00s": 0.20, "10s": 0.20, "20s": 0.12 },
     description: "Songs in a baritone's range, curated by AI.",
     // Target range comes from songs the listener can sing: Dock of the Bay
     // (sung ~E3-G4), Eddie Vedder, Teddy Swims' Make You Feel My Love, Chris
     // Whitley's Dirt Floor. No per-song range data exists, so this is the
     // curator's judgement, not a measurement.
-    tagline: "songs a baritone can comfortably sing along to — melody mostly between about A2 and G4, peaking no higher than about A4, in the territory of Otis Redding's Dock of the Bay, Eddie Vedder, Teddy Swims and Chris Whitley's Dirt Floor. Cut tracks whose vocal sits high (sustained tenor belting, falsetto-led, or screamed vocals), even if they are otherwise good fits. Tracks with a measured vocal range are known to fit; prefer them over tracks marked vocal range: unknown, and judge unknown ones by the singer",
+    tagline: "songs a baritone can comfortably sing along to — melody peaking no higher than about A4 (low notes are fine), in the territory of Otis Redding's Dock of the Bay, Eddie Vedder, Teddy Swims and Chris Whitley's Dirt Floor. Cut tracks whose vocal sits high (sustained tenor belting, falsetto-led, or screamed vocals), even if they are otherwise good fits. Tracks with a measured vocal range are known to fit; prefer them over tracks marked vocal range: unknown, and judge unknown ones by the singer",
   },
   chill: {
     playlistName: "Discovery Chill",
@@ -2869,14 +2870,13 @@ async function main() {
     let candidateTracks = await findCandidates(seeds, recentlyPlayed, tokens.access_token, rawTarget, excludeRuns, feedback, lastfmData);
 
     if (MODE.vocalRange) {
-      const low = noteNumber(MODE.vocalRange.low);
       const high = noteNumber(MODE.vocalRange.high);
       const outOfRange = [];
       for (const t of candidateTracks) t.vocalRange = await songVocalRange(t.artist, t.name);
       await saveSongRangeCache();
       candidateTracks = candidateTracks.filter((t) => {
         if (!t.vocalRange) return true;
-        const fits = noteNumber(t.vocalRange.high) <= high && noteNumber(t.vocalRange.low) >= low;
+        const fits = noteNumber(t.vocalRange.high) <= high;
         if (!fits) outOfRange.push(`${t.artist} — ${t.name} (${t.vocalRange.low}-${t.vocalRange.high})`);
         return fits;
       });
