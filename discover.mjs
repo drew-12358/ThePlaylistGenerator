@@ -768,19 +768,29 @@ async function buildBucketAffinity(now = new Date()) {
 // played or passed over — either way the listener got that far. Shuffle breaks
 // that assumption, so distinct-tracks-played is measured too and the more
 // generous of the two wins.
-async function lastRunConsumption(runHistory) {
-  const modeRuns = (runHistory?.runs || []).filter((r) => (r.mode || "chill") === mode);
-  const last = modeRuns[modeRuns.length - 1];
-  if (!last?.tracks?.length) return null;
-
-  const runTs = last.id ? Date.parse(last.id) / 1000 : null;
-  if (!runTs || Number.isNaN(runTs)) return null;
+// How much of the playlist as it stands on Spotify has been played or
+// skipped since it was last filled. Reading the live playlist (not run
+// history) means a run whose history was lost can't leave the check
+// measuring an old track list.
+async function lastRunConsumption(accessToken) {
+  const { playlistId } = await findPlaylist(accessToken);
+  if (!playlistId) return null;
+  const page = await spotifyGet(`/playlists/${playlistId}/items`, accessToken, { limit: 100 });
+  const items = (page.items || []).filter((it) => (it.item || it.track)?.name);
+  if (!items.length) return null;
+  const tracks = items.map((it) => {
+    const t = it.item || it.track;
+    return { artist: t.artists?.[0]?.name || "", track: t.name };
+  });
+  // A refresh replaces every track at once, so the earliest added_at is when
+  // this version of the playlist was made.
+  const runTs = Math.min(...items.map((it) => Date.parse(it.added_at) / 1000));
+  if (!Number.isFinite(runTs)) return null;
+  const last = { tracks, date: new Date(runTs * 1000).toISOString().slice(0, 10) };
 
   const data = await loadJson(SCROBBLES_PATH);
-  if (!data?.scrobbles?.length) return null;
-
   const since = new Set(
-    data.scrobbles.filter((sc) => sc.ts > runTs).map((sc) => fuzzyKey(sc.artist, sc.track))
+    (data?.scrobbles || []).filter((sc) => sc.ts > runTs).map((sc) => fuzzyKey(sc.artist, sc.track))
   );
 
   // A skipped track counts as consumed — the listener reached it and rejected it.
@@ -2570,10 +2580,9 @@ Example: {"tracks": [14, 3, 27, 8, 41, ...]}${feedbackSection}`;
 // Create / update playlist
 // ---------------------------------------------------------------------------
 
-async function refreshPlaylist(resolvedTracks, accessToken) {
-  logStep("4/4", `Updating ${PLAYLIST_NAME} playlist...`);
-
-  // Get current user
+// Find this mode's playlist among the user's own. Case/whitespace
+// insensitive; a close-but-not-exact name is logged.
+async function findPlaylist(accessToken) {
   const me = await spotifyGet("/me", accessToken);
   const userId = me.id;
 
@@ -2601,6 +2610,12 @@ async function refreshPlaylist(resolvedTracks, accessToken) {
     if (!playlists.items || playlists.items.length < limit) break;
     offset += limit;
   }
+  return { playlistId, userId, ownedNames };
+}
+
+async function refreshPlaylist(resolvedTracks, accessToken) {
+  logStep("4/4", `Updating ${PLAYLIST_NAME} playlist...`);
+  let { playlistId, userId, ownedNames } = await findPlaylist(accessToken);
 
   if (!playlistId) {
     const close = ownedNames.filter((n) => n.toLowerCase().includes("discovery") || n.toLowerCase().includes("heavy") || n.toLowerCase().includes("chill"));
@@ -2835,7 +2850,7 @@ async function main() {
     // through. Exits 0, not 1 — a deliberate skip is not a failure, and a
     // scheduled run should not report red for it.
     if (minConsumed > 0) {
-      const used = await lastRunConsumption(await loadRunHistory());
+      const used = await lastRunConsumption(tokens.access_token);
       if (used && used.ageDays >= maxAgeDays) {
         log(`Last playlist is ${used.ageDays.toFixed(1)} days old (>= ${maxAgeDays}) — refreshing regardless of ${(used.pct * 100).toFixed(0)}% consumed`);
       } else if (used && used.pct < minConsumed) {
