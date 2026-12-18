@@ -7,6 +7,8 @@ The key insight: your Spotify listening history seeds Last.fm's similarity engin
 
 ## Architecture
 
+> **2026-12 data source change:** Last.fm's API became Pro-only. Similar artists, artist radio (replaces `track.getSimilar`) and top tracks now come from Deezer; genre tags from MusicBrainz; listen history from ListenBrainz (`fetch-scrobbles.mjs`, env `LISTENBRAINZ_USER`); play counts are computed from `scrobbles.json`. Mentions of Last.fm below describe the old design.
+
 ### Data pipeline (run once / periodically)
 
 1. **`fetch-best-albums.mjs`** — Scrapes besteveralbums.com RSS feeds for top 15 albums per year (1971-2026). Saves to `~/.spotify-discover/best-albums.json` (~825 albums).

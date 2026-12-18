@@ -234,38 +234,57 @@ function resolveArtistAlias(artistLower) {
 }
 
 // ---------------------------------------------------------------------------
-// Last.fm API helper
+// Music data sources. Last.fm put its API behind a paid Pro tier in 2026-12,
+// so similarity and top tracks come from Deezer, genre tags from MusicBrainz,
+// and play counts from the local listen history (scrobbles.json).
 // ---------------------------------------------------------------------------
 
-const LASTFM_API_KEY = process.env.LASTFM_API_KEY;
-const LASTFM_USER = process.env.LASTFM_USER || "drew12341";
-
-async function lastfmGet(method, params = {}) {
-  const url = new URL("https://ws.audioscrobbler.com/2.0/");
-  url.searchParams.set("method", method);
-  url.searchParams.set("api_key", LASTFM_API_KEY);
-  url.searchParams.set("format", "json");
-  Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
-
-  // These calls run in long serial loops. Without a timeout a single stalled
-  // connection blocks the whole pipeline indefinitely, so bound each attempt
-  // and retry once rather than hanging forever.
+// These calls run in long serial loops. Without a timeout a single stalled
+// connection blocks the whole pipeline indefinitely, so bound each attempt
+// and retry once rather than hanging forever.
+async function getJson(url, headers = {}) {
   const attempt = async () => {
-    const res = await fetch(url.toString(), { signal: AbortSignal.timeout(15000) });
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(15000) });
     if (!res.ok) return null;
     return res.json();
   };
-
   try {
     return await attempt();
   } catch {
-    try {
-      return await attempt();
-    } catch {
-      log(`  Last.fm ${method} timed out, skipping`);
-      return null;
-    }
+    try { return await attempt(); } catch { log(`  ${new URL(url).host} timed out, skipping`); return null; }
   }
+}
+
+const deezerIdCache = new Map(); // artistLower -> Deezer artist id | null
+async function deezerArtistId(artistName) {
+  const key = artistName.toLowerCase();
+  if (deezerIdCache.has(key)) return deezerIdCache.get(key);
+  const data = await getJson(`https://api.deezer.com/search/artist?q=${encodeURIComponent(artistName)}&limit=5`);
+  const hits = data?.data || [];
+  const hit = hits.find((a) => a.name.toLowerCase() === key) || hits[0];
+  const id = hit?.id ?? null;
+  deezerIdCache.set(key, id);
+  return id;
+}
+
+async function deezerArtist(artistName, path) {
+  const id = await deezerArtistId(artistName);
+  if (!id) return [];
+  return (await getJson(`https://api.deezer.com/artist/${id}/${path}`))?.data || [];
+}
+
+// MusicBrainz allows one request per second per client, and answers 503 when
+// busy even below that, so back off and retry. null means it never answered.
+let _mbLastCall = 0;
+async function musicbrainzGet(url) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const wait = _mbLastCall + 1100 * (attempt + 1) - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    _mbLastCall = Date.now();
+    const data = await getJson(url, { "User-Agent": "SpotifyDiscoveryEngine/1.0 (github.com/drew-12358/ThePlaylistGenerator)" });
+    if (data) return data;
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -396,9 +415,11 @@ async function fetchArtistTags(artistName) {
   const key = artistName.toLowerCase();
   if (artistTagCache.has(key)) return artistTagCache.get(key);
 
-  const data = await lastfmGet("artist.getTopTags", { artist: artistName });
-  const tags = (data?.toptags?.tag || [])
-    .filter((t) => parseInt(t.count) >= 10)
+  const data = await musicbrainzGet(`https://musicbrainz.org/ws/2/artist/?query=artist:${encodeURIComponent(`"${artistName}"`)}&fmt=json&limit=1`);
+  if (!data) return []; // unanswered: don't cache "no tags" for 30 days
+  const tags = (data?.artists?.[0]?.tags || [])
+    .filter((t) => t.count >= 1)
+    .sort((a, b) => b.count - a.count)
     .map((t) => t.name.toLowerCase());
   artistTagCache.set(key, tags);
   return tags;
@@ -415,7 +436,6 @@ async function fetchArtistTagsBatch(artistNames) {
     try { await fetchArtistTags(a); } catch { artistTagCache.set(a, []); }
     done++;
     if (done % 20 === 0) log(`  ${done}/${uncached.length} artists tagged`);
-    await new Promise((r) => setTimeout(r, 150));
   }
   await saveArtistTagCache();
 }
@@ -494,8 +514,7 @@ async function getArtistTopTrackNames(artistName) {
   if (artistTopTracksCache.has(key)) return artistTopTracksCache.get(key);
   let list = [];
   try {
-    const res = await lastfmGet("artist.getTopTracks", { artist: artistName, limit: 50 });
-    list = (res?.toptracks?.track || []).map((t) => t.name);
+    list = (await deezerArtist(artistName, "top?limit=50")).map((t) => t.title);
   } catch {
     list = [];
   }
@@ -561,10 +580,17 @@ async function saveTrackUriCache() {
 async function getArtistSimilar(artistName, limit = 15) {
   const key = artistName.toLowerCase();
   if (artistSimilarCache.has(key)) return artistSimilarCache.get(key);
-  const data = await lastfmGet("artist.getSimilar", { artist: artistName, limit });
-  const artists = data?.similarartists?.artist || [];
+  const related = await deezerArtist(artistName, `related?limit=${limit}`);
+  const artists = related.map((a, i) => ({ name: a.name, match: 1 - i / related.length }));
   artistSimilarCache.set(key, artists);
   return artists;
+}
+
+// Deezer's artist radio: tracks from the artist and similar artists, in the
+// shape the candidate loop reads. Same-artist tracks are filtered there.
+async function similarTracksFor(artistName) {
+  const tracks = await deezerArtist(artistName, "radio?limit=50");
+  return tracks.map((t, i) => ({ artist: { name: t.artist.name }, name: t.title, match: 1 - i / tracks.length }));
 }
 
 // Either one unambiguous heavy tag, or two distinct heavy groups — so a lone
@@ -588,38 +614,27 @@ function tagsMatchAllowlist(tags, allowlist, minDistinctGroups = 1) {
   return false;
 }
 
-async function fetchLastfmUserData() {
-  if (!LASTFM_API_KEY) {
-    log("No Last.fm API key, skipping user listening data");
+// Top artists and tracks by play count, counted from the local listen history.
+async function fetchListeningStats() {
+  const data = await loadJson(SCROBBLES_PATH);
+  if (!data?.scrobbles?.length) {
+    log("No listen history yet — falling back to Spotify data");
     return null;
   }
-
-  log(`Fetching Last.fm data for user: ${LASTFM_USER}`);
-
-  const [topArtists, topTracks] = await Promise.all([
-    lastfmGet("user.getTopArtists", { user: LASTFM_USER, period: "overall", limit: 50 }),
-    lastfmGet("user.getTopTracks", { user: LASTFM_USER, period: "overall", limit: 200 }),
-  ]);
-
-  const artists = (topArtists?.topartists?.artist || []).map((a) => ({
-    name: a.name,
-    playCount: parseInt(a.playcount) || 0,
-  }));
-
-  const tracks = (topTracks?.toptracks?.track || []).map((t) => ({
-    name: t.name,
-    artist: t.artist?.name,
-    playCount: parseInt(t.playcount) || 0,
-  }));
-
-  const hasData = artists.length > 0 || tracks.length > 0;
-
-  if (!hasData) {
-    log("Last.fm account has no scrobble data yet — falling back to Spotify data");
-    return null;
+  const artistCounts = new Map();
+  const trackCounts = new Map();
+  for (const sc of data.scrobbles) {
+    artistCounts.set(sc.artist, (artistCounts.get(sc.artist) || 0) + 1);
+    const k = `${sc.artist}\u0000${sc.track}`;
+    trackCounts.set(k, (trackCounts.get(k) || 0) + 1);
   }
-
-  log(`Last.fm: ${artists.length} top artists, ${tracks.length} top tracks`);
+  const top = (m, n) => [...m].sort((a, b) => b[1] - a[1]).slice(0, n);
+  const artists = top(artistCounts, 50).map(([name, playCount]) => ({ name, playCount }));
+  const tracks = top(trackCounts, 200).map(([k, playCount]) => {
+    const [artist, name] = k.split("\u0000");
+    return { name, artist, playCount };
+  });
+  log(`Listen history: ${artists.length} top artists, ${tracks.length} top tracks`);
   return { artists, tracks };
 }
 
@@ -1140,11 +1155,8 @@ async function getRecentlyPlayed(accessToken) {
 // ---------------------------------------------------------------------------
 
 async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 70, excludeRunCount = 3, feedback = null, lastfmData = null) {
-  if (!LASTFM_API_KEY) {
-    throw new Error("Last.fm API key required. Set LASTFM_API_KEY in your .env file.");
-  }
 
-  logStep("2/4", `Finding ~${targetCount} candidate tracks via Last.fm similarity... [mode: ${mode}]`);
+  logStep("2/4", `Finding ~${targetCount} candidate tracks via Deezer similarity... [mode: ${mode}]`);
 
   log(`Processing ${seeds.length} seeds`);
 
@@ -1310,7 +1322,7 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
           overplayedCount++;
         }
       }
-      log(`Excluding ${overplayedCount} heavily-played tracks (Last.fm plays >= ${threshold}, adaptive)`);
+      log(`Excluding ${overplayedCount} heavily-played tracks (plays >= ${threshold}, adaptive)`);
     }
   }
 
@@ -1416,14 +1428,8 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
     const maxForThisSeed = seedSlots.get(seedKey) ?? baseSeed;
 
     try {
-      const data = await lastfmGet("track.getSimilar", {
-        artist: seed.artist,
-        track: seed.track,
-        limit: 50,
-      });
-
+      const similarTracks = await similarTracksFor(seed.artist);
       apiCalls++;
-      const similarTracks = data?.similartracks?.track || [];
       let seedMatches = 0;
 
       for (const sim of similarTracks) {
@@ -1481,14 +1487,8 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
       if (candidates.length >= targetCount) break;
 
       try {
-        const data = await lastfmGet("track.getSimilar", {
-          artist: sec.artist,
-          track: sec.track,
-          limit: 50,
-        });
-
+        const similarTracks = await similarTracksFor(sec.artist);
         apiCalls++;
-        const similarTracks = data?.similartracks?.track || [];
         let seedMatches = 0;
 
         for (const sim of similarTracks) {
@@ -1526,7 +1526,7 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
     }
   }
 
-  log(`Found ${candidates.length} candidates from ${apiCalls} Last.fm lookups`);
+  log(`Found ${candidates.length} candidates from ${apiCalls} lookups`);
 
   // Fourth pass: Spotify Recommendations API — different algorithm than Last.fm's
   // collaborative filtering, surfaces tracks from Spotify's audio-feature graph.
@@ -1583,7 +1583,7 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
   }
 
   if (candidates.length === 0) {
-    throw new Error("No candidates found. Check your seeds and Last.fm API key.");
+    throw new Error("No candidates found. Check your seeds and that Deezer is reachable.");
   }
 
   // Fetch artist tags for genre filtering + curation context
@@ -2749,21 +2749,6 @@ async function main() {
     await applyRatingFlags(runHistoryEarly);
 
     // 0c. Load disk caches (artist tags + similar artists)
-    // Every lookup below treats a failed Last.fm call as "no results", so an
-    // account-level refusal (since 2026-12 the API returns 403 "Pro Required")
-    // produced 2-track playlists on green runs. Check once up front and stop
-    // before any playlist is touched.
-    if (LASTFM_API_KEY) {
-      const probe = await fetch(
-        `https://ws.audioscrobbler.com/2.0/?method=artist.getSimilar&artist=Radiohead&limit=1&api_key=${LASTFM_API_KEY}&format=json`,
-        { signal: AbortSignal.timeout(15000) }
-      );
-      if (probe.status === 401 || probe.status === 403) {
-        const body = (await probe.text()).slice(0, 200);
-        throw new Error(`Last.fm API refused (${probe.status}): ${body}. Not updating playlists.`);
-      }
-    }
-
     await Promise.all([loadArtistTagCache(), loadArtistSimilarCache(), loadArtistTopTracksCache(), loadTrackUriCache()]);
 
     // 1. Find seeds: recent listening that matches your album collection
@@ -2779,7 +2764,7 @@ async function main() {
     }
 
     const [lastfmData, recentlyPlayed, bucketInfo] = await Promise.all([
-      fetchLastfmUserData(),
+      fetchListeningStats(),
       getRecentlyPlayed(tokens.access_token),
       buildBucketAffinity(),
     ]);
@@ -2847,6 +2832,12 @@ async function main() {
     const curatedTracks = await curatePlaylist(candidateTracks, claudeApiKey, trackCount, runHistory);
 
     // 6. Update playlist
+    // Every lookup treats a failed API call as "no results", so a dead source
+    // shrinks the playlist instead of failing the run. Stop before publishing.
+    if (curatedTracks.length < Math.ceil(trackCount / 2)) {
+      throw new Error(`Only ${curatedTracks.length}/${trackCount} tracks curated — a music data source is likely down. Not updating playlist.`);
+    }
+
     const { playlistId } = await refreshPlaylist(curatedTracks, tokens.access_token);
 
     // 7. Analyze and log this run

@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 
 /**
- * Fetch Scrobbles from Last.fm
+ * Fetch listen history from ListenBrainz
  *
- * Pages through user.getRecentTracks and caches every scrobble with its timestamp.
- * Re-running is incremental — it stops when it hits the newest scrobble already cached.
+ * Pages backwards through /1/user/{user}/listens and caches every listen with its
+ * timestamp. Re-running is incremental — it stops at the newest listen already cached.
+ * (Was Last.fm until its API went Pro-only in 2026-12; older entries came from there.)
  *
  * Output: ~/.spotify-discover/scrobbles.json
  *   { user, lastFetchedTs, scrobbles: [{ artist, track, album, ts }] }
  *
- * The `ts` field is a Unix epoch (seconds), as returned by Last.fm.
- * "Now playing" entries (no timestamp) are skipped.
+ * The `ts` field is a Unix epoch (seconds).
  *
  * Usage:
  *   node fetch-scrobbles.mjs              # Incremental (default)
@@ -27,9 +27,8 @@ import { join } from "node:path";
 const CONFIG_DIR = join(homedir(), ".spotify-discover");
 const SCROBBLES_PATH = join(CONFIG_DIR, "scrobbles.json");
 
-const LASTFM_API_KEY = process.env.LASTFM_API_KEY;
-const LASTFM_USER = process.env.LASTFM_USER || "drew12341";
-const PAGE_LIMIT = 200; // Last.fm max
+const LISTENBRAINZ_USER = process.env.LISTENBRAINZ_USER;
+const PAGE_LIMIT = 1000; // ListenBrainz max
 const PAGE_DELAY_MS = 250;
 
 const args = process.argv.slice(2);
@@ -37,8 +36,8 @@ const forceFull = args.includes("--full");
 const maxPagesArg = parseInt(args[args.indexOf("--max") + 1]);
 const maxPages = Number.isFinite(maxPagesArg) && maxPagesArg > 0 ? maxPagesArg : Infinity;
 
-if (!LASTFM_API_KEY) {
-  console.error("LASTFM_API_KEY missing from .env");
+if (!LISTENBRAINZ_USER) {
+  console.error("LISTENBRAINZ_USER missing from .env");
   process.exit(1);
 }
 
@@ -55,37 +54,18 @@ async function saveJson(path, data) {
   await writeFile(path, JSON.stringify(data, null, 2));
 }
 
-async function fetchPage(page, fromTs) {
-  const url = new URL("https://ws.audioscrobbler.com/2.0/");
-  url.searchParams.set("method", "user.getRecentTracks");
-  url.searchParams.set("user", LASTFM_USER);
-  url.searchParams.set("api_key", LASTFM_API_KEY);
-  url.searchParams.set("format", "json");
-  url.searchParams.set("limit", String(PAGE_LIMIT));
-  url.searchParams.set("page", String(page));
-  if (fromTs) url.searchParams.set("from", String(fromTs + 1));
-
-  const res = await fetch(url.toString());
-  if (!res.ok) throw new Error(`Last.fm ${res.status}: ${await res.text()}`);
-  const data = await res.json();
-  if (data.error) throw new Error(`Last.fm error ${data.error}: ${data.message}`);
-  return data.recenttracks;
+// Newest-first page of listens older than maxTs.
+async function fetchPage(maxTs) {
+  const url = `https://api.listenbrainz.org/1/user/${encodeURIComponent(LISTENBRAINZ_USER)}/listens?count=${PAGE_LIMIT}&max_ts=${maxTs}`;
+  const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
+  if (!res.ok) throw new Error(`ListenBrainz ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  return (await res.json()).payload.listens;
 }
 
-function normalize(track) {
-  // "Now playing" tracks have @attr.nowplaying = "true" and no date — skip them.
-  if (track["@attr"]?.nowplaying === "true") return null;
-  const ts = parseInt(track.date?.uts);
-  if (!Number.isFinite(ts)) return null;
-  const artist = track.artist?.["#text"] || track.artist?.name;
-  const name = track.name;
-  if (!artist || !name) return null;
-  return {
-    artist,
-    track: name,
-    album: track.album?.["#text"] || "",
-    ts,
-  };
+function normalize(listen) {
+  const m = listen.track_metadata || {};
+  if (!listen.listened_at || !m.artist_name || !m.track_name) return null;
+  return { artist: m.artist_name, track: m.track_name, album: m.release_name || "", ts: listen.listened_at };
 }
 
 async function main() {
@@ -96,53 +76,35 @@ async function main() {
     for (const s of existing.scrobbles) cached.set(`${s.ts}:${s.artist}:${s.track}`, s);
   }
 
-  console.log(`User: ${LASTFM_USER}`);
+  console.log(`User: ${LISTENBRAINZ_USER}`);
   console.log(`Mode: ${forceFull ? "full backfill" : (lastTs ? `incremental from ${new Date(lastTs * 1000).toISOString()}` : "first run (full)")}`);
   console.log(`Cached scrobbles: ${cached.size}`);
 
-  let page = 1;
   let added = 0;
-  let totalPages = null;
-
-  while (page <= maxPages) {
-    let recent;
+  let maxTs = Math.floor(Date.now() / 1000) + 1;
+  for (let page = 1; page <= maxPages; page++) {
+    let listens;
     try {
-      recent = await fetchPage(page, forceFull ? 0 : lastTs);
+      listens = await fetchPage(maxTs);
     } catch (err) {
       console.error(`  Page ${page} failed: ${err.message}`);
+      process.exitCode = 1;
       break;
     }
-
-    totalPages = parseInt(recent["@attr"]?.totalPages) || 1;
-    const tracks = Array.isArray(recent.track) ? recent.track : (recent.track ? [recent.track] : []);
-    if (tracks.length === 0) {
-      console.log(`  Page ${page}: empty, stopping`);
-      break;
-    }
+    if (listens.length === 0) break;
 
     let newOnPage = 0;
-    let oldestOnPage = Infinity;
-    for (const t of tracks) {
-      const s = normalize(t);
+    let reachedCached = false;
+    for (const l of listens) {
+      const s = normalize(l);
       if (!s) continue;
-      oldestOnPage = Math.min(oldestOnPage, s.ts);
+      if (!forceFull && s.ts <= lastTs) { reachedCached = true; break; }
       const key = `${s.ts}:${s.artist}:${s.track}`;
-      if (!cached.has(key)) {
-        cached.set(key, s);
-        newOnPage++;
-        added++;
-      }
+      if (!cached.has(key)) { cached.set(key, s); newOnPage++; added++; }
     }
-
-    console.log(`  Page ${page}/${totalPages}: ${tracks.length} tracks, ${newOnPage} new (oldest on page: ${new Date(oldestOnPage * 1000).toISOString()})`);
-
-    if (page >= totalPages) break;
-    if (newOnPage === 0 && !forceFull) {
-      console.log(`  No new scrobbles on this page — stopping`);
-      break;
-    }
-
-    page++;
+    maxTs = listens[listens.length - 1].listened_at;
+    console.log(`  Page ${page}: ${listens.length} listens, ${newOnPage} new (oldest: ${new Date(maxTs * 1000).toISOString()})`);
+    if (reachedCached || listens.length < PAGE_LIMIT) break;
     await new Promise((r) => setTimeout(r, PAGE_DELAY_MS));
   }
 
@@ -151,7 +113,7 @@ async function main() {
   const newestTs = scrobbles[0]?.ts || lastTs;
 
   await saveJson(SCROBBLES_PATH, {
-    user: LASTFM_USER,
+    user: LISTENBRAINZ_USER,
     lastFetchedTs: newestTs,
     scrobbles,
   });

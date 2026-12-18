@@ -53,8 +53,7 @@ jobs:
           SPOTIFY_CONFIG: ${{ secrets.SPOTIFY_CONFIG }}
           SPOTIFY_TOKENS: ${{ secrets.SPOTIFY_TOKENS }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
-          LASTFM_USER: ${{ secrets.LASTFM_USER }}
+          LISTENBRAINZ_USER: ${{ secrets.LISTENBRAINZ_USER }}
         run: |
           set -euo pipefail
           mkdir -p ~/.spotify-discover
@@ -64,8 +63,7 @@ jobs:
           printf '%s' "$SPOTIFY_TOKENS" > ~/.spotify-discover/tokens.json
           {
             echo "ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY"
-            echo "LASTFM_API_KEY=$LASTFM_API_KEY"
-            echo "LASTFM_USER=$LASTFM_USER"
+            echo "LISTENBRAINZ_USER=$LISTENBRAINZ_USER"
           } > .env
 
       # tracklists.json is required — discover.mjs exits if it's empty. If the
