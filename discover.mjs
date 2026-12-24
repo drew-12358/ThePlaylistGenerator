@@ -1150,6 +1150,20 @@ async function recordSkips(items) {
   const store = (await loadJson(SKIPS_PATH)) || {};
   let newSkips = 0, newPlays = 0;
 
+  // Each run sees Spotify's last 50 plays, which overlap the previous run's,
+  // and each workflow run measures them once per playlist. `_lastMeasured`
+  // marks the newest play already counted so nothing is counted twice.
+  // Counts saved before the mark existed were inflated by repeat counting;
+  // they are cut to at most one so only the direction survives.
+  if (!store._lastMeasured) {
+    for (const v of Object.values(store)) {
+      if (typeof v !== "object") continue;
+      v.plays = Math.min(v.plays, 1);
+      v.skips = Math.min(v.skips, 1);
+    }
+  }
+  const mark = store._lastMeasured ? Date.parse(store._lastMeasured) : 0;
+
   // items are newest-first, so items[i + 1] is the track that played before items[i]
   for (let i = 0; i < items.length - 1; i++) {
     const earlier = items[i + 1];
@@ -1162,8 +1176,8 @@ async function recordSkips(items) {
 
     const key = fuzzyKey(earlier.track.artists?.[0]?.name || "", earlier.track.name || "");
     const ts = earlier.played_at;
+    if (Date.parse(ts) <= mark) continue; // counted in an earlier run
     const rec = store[key] || { plays: 0, skips: 0, lastTs: null, lastFraction: null };
-    if (rec.lastTs === ts) continue; // already recorded this play
 
     const fraction = Math.min(gapS / durS, 1);
     if (fraction < SKIP_FRACTION) { rec.skips++; newSkips++; }
@@ -1173,7 +1187,10 @@ async function recordSkips(items) {
     store[key] = rec;
   }
 
-  if (newSkips || newPlays) {
+  const newest = items[1]?.played_at;
+  const firstMark = !store._lastMeasured;
+  if (newest && Date.parse(newest) > mark) store._lastMeasured = newest;
+  if (newSkips || newPlays || firstMark) {
     await saveJson(SKIPS_PATH, store);
     log(`Skip detection: ${newSkips} skipped, ${newPlays} played through (${Object.keys(store).length} tracked)`);
   }
