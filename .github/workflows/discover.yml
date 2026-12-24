@@ -68,15 +68,10 @@ jobs:
             echo "LISTENBRAINZ_USER=$LISTENBRAINZ_USER"
           } > .env
 
-      # tracklists.json is required — discover.mjs exits if it's empty. If the
-      # cache missed, rebuild it from my-albums.json rather than failing.
+      # Fetches tracklists for albums added to my-albums.json since the last run
+      # (or all of them if the cache missed). Already-fetched albums are skipped.
       - name: Ensure tracklists
-        run: |
-          set -euo pipefail
-          if [ ! -s ~/.spotify-discover/tracklists.json ]; then
-            echo "tracklists.json missing — rebuilding from my-albums.json"
-            node fetch-tracklists.mjs
-          fi
+        run: node fetch-tracklists.mjs
 
       - name: Refresh scrobbles
         run: node fetch-scrobbles.mjs
@@ -106,5 +101,16 @@ jobs:
         with:
           path: ~/.spotify-discover
           key: spotify-discover-${{ github.run_id }}
+
+      # Downloadable copy of the skip record, for checking what was detected:
+      # gh run download <run-id> -n skips
+      - name: Save skip record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: skips
+          path: ~/.spotify-discover/skips.json
+          retention-days: 7
+          if-no-files-found: ignore
 
 # Scheduled daily; dispatch manually with force to bypass the consumption gate.

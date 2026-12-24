@@ -109,6 +109,7 @@
     {"artist": "Bob Marley & The Wailers", "album": "Legend", "year": 1984},
     {"artist": "The Chemical Brothers", "album": "Dig Your Own Hole", "year": 1997},
     {"artist": "Cat Stevens", "album": "Tea for the Tillerman", "year": 1970},
-    {"artist": "Nas", "album": "Illmatic", "year": 1994}
+    {"artist": "Nas", "album": "Illmatic", "year": 1994},
+    {"artist": "Blur", "album": "Blur", "year": 1997}
   ]
 }
