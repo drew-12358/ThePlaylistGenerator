@@ -398,6 +398,7 @@ async function applyRatingFlags(runHistory) {
 // ---------------------------------------------------------------------------
 
 const artistTagCache = new Map(); // key → string[]
+const artistTagVotes = new Map(); // key → [{ name, count }], every tag with its vote count
 let _artistTagDiskCache = {}; // raw disk object, written back on save
 
 async function loadArtistTagCache() {
@@ -406,8 +407,10 @@ async function loadArtistTagCache() {
     const now = Date.now();
     let loaded = 0;
     for (const [k, v] of Object.entries(_artistTagDiskCache)) {
-      if (v.fetchedAt && now - v.fetchedAt < CACHE_TTL_MS) {
+      // Entries saved before vote counts were kept (no `raw`) are refetched.
+      if (v.raw && v.fetchedAt && now - v.fetchedAt < CACHE_TTL_MS) {
         artistTagCache.set(k, v.tags);
+        artistTagVotes.set(k, v.raw);
         loaded++;
       }
     }
@@ -419,8 +422,8 @@ async function loadArtistTagCache() {
 
 async function saveArtistTagCache() {
   for (const [k, tags] of artistTagCache.entries()) {
-    if (!_artistTagDiskCache[k]?.fetchedAt || Date.now() - _artistTagDiskCache[k].fetchedAt >= CACHE_TTL_MS) {
-      _artistTagDiskCache[k] = { tags, fetchedAt: Date.now() };
+    if (!_artistTagDiskCache[k]?.raw || Date.now() - _artistTagDiskCache[k].fetchedAt >= CACHE_TTL_MS) {
+      _artistTagDiskCache[k] = { tags, raw: artistTagVotes.get(k) || [], fetchedAt: Date.now() };
     }
   }
   try {
@@ -434,12 +437,20 @@ async function fetchArtistTags(artistName) {
 
   const data = await musicbrainzGet(`https://musicbrainz.org/ws/2/artist/?query=artist:${encodeURIComponent(`"${artistName}"`)}&fmt=json&limit=1`);
   if (!data) return []; // unanswered: don't cache "no tags" for 30 days
-  const tags = (data?.artists?.[0]?.tags || [])
-    .filter((t) => t.count >= 1)
-    .sort((a, b) => b.count - a.count)
-    .map((t) => t.name.toLowerCase());
+  const raw = (data?.artists?.[0]?.tags || []).map((t) => ({ name: t.name.toLowerCase(), count: t.count }));
+  const tags = votedTags(raw);
   artistTagCache.set(key, tags);
+  artistTagVotes.set(key, raw);
   return tags;
+}
+
+// MusicBrainz tags are added by anyone, so a tag one person added (Sublime as
+// "rapcore") is dropped once the artist has tags at least two people agree on.
+// Little-known artists whose tags all have one vote keep them all.
+function votedTags(list) {
+  const sorted = list.filter((t) => t.count >= 1).sort((a, b) => b.count - a.count);
+  const agreed = sorted.filter((t) => t.count >= 2);
+  return (agreed.length ? agreed : sorted).map((t) => t.name.toLowerCase());
 }
 
 // ListenBrainz returns MusicBrainz artist tags for many recordings in one call,
@@ -457,8 +468,13 @@ async function prefillTagsFromListenBrainz(entries) {
     const data = await getJson(`https://api.listenbrainz.org/1/metadata/recording/?recording_mbids=${chunk.join(",")}&inc=artist%20tag`);
     for (const [mbid, rec] of Object.entries(data || {})) {
       const artist = byMbid.get(mbid);
-      const tags = (rec.tag?.artist || []).map((t) => t.tag.toLowerCase());
-      if (artist && tags.length && !artistTagCache.has(artist)) { artistTagCache.set(artist, tags); filled++; }
+      // A recording can credit several artists (or be mapped to the original of
+      // a cover), so only take tags from the artist whose name matches.
+      const credited = (rec.artist?.artists || []).find((a) => a.name?.toLowerCase() === artist);
+      if (!credited) continue;
+      const raw = (rec.tag?.artist || []).filter((t) => t.artist_mbid === credited.artist_mbid).map((t) => ({ name: t.tag.toLowerCase(), count: t.count }));
+      const tags = votedTags(raw);
+      if (artist && tags.length && !artistTagCache.has(artist)) { artistTagCache.set(artist, tags); artistTagVotes.set(artist, raw); filled++; }
     }
   }
   if (filled) log(`Genre tags: ${filled} artists filled in bulk from ListenBrainz`);
@@ -691,8 +707,20 @@ async function similarTracksFor(artistName, recordingMbid = null) {
 
 // Either one unambiguous heavy tag, or two distinct heavy groups — so a lone
 // "metal" on an otherwise non-heavy artist doesn't disqualify them.
-function isHeavyTagged(tags, blocklist) {
+// With vote counts, an artist is heavy when at least 30% of all tag votes are
+// for heavy genres: TOOL (67%) and Pendulum (52%) are, Sublime (6%) and Björk
+// (1%) are not. Without counts, fall back to the tag-name rule below.
+const HEAVY_VOTE_SHARE = 0.3;
+const HEAVY_TAG_PATTERN = /metal|metalcore|hardcore|drum and bass|industrial|grindcore|djent/;
+function isHeavyTagged(tags, blocklist, artist) {
   if (!blocklist) return false;
+  const raw = artist && artistTagVotes.get(artist.toLowerCase());
+  if (raw?.length) {
+    const total = raw.reduce((sum, t) => sum + t.count, 0);
+    const heavy = raw.filter((t) => blocklist.has(t.name) || DECISIVE_HARD_TAGS.has(t.name) || HEAVY_TAG_PATTERN.test(t.name))
+      .reduce((sum, t) => sum + t.count, 0);
+    return heavy / total >= HEAVY_VOTE_SHARE;
+  }
   if (tags.some((t) => DECISIVE_HARD_TAGS.has(t))) return true;
   return tagsMatchAllowlist(tags, blocklist, 2);
 }
@@ -960,7 +988,7 @@ async function findSeeds(accessToken, tracklists, lastfmData, feedback, bucketIn
     // An artist whose tag lookup failed this run can't be placed in Chill or
     // Heavy, so it sits out rather than risk Meshuggah landing in Chill.
     favourites = favourites.filter(([, e]) => artistTagCache.has(e.artist.toLowerCase()) &&
-      isHeavyTagged(artistTagCache.get(e.artist.toLowerCase()), HARD_TAGS) === (mode === "hard"));
+      isHeavyTagged(artistTagCache.get(e.artist.toLowerCase()), HARD_TAGS, e.artist) === (mode === "hard"));
     // A random 40 each run keeps consecutive playlists from sharing seeds.
     // ponytail: uniform sample; weight by play count if the mix feels random.
     for (let i = favourites.length - 1; i > 0; i--) {
@@ -1068,7 +1096,7 @@ async function findSeeds(accessToken, tracklists, lastfmData, feedback, bucketIn
     await prefillTagsFromListenBrainz([...oneTrackPerArtist.values()]);
     await fetchArtistTagsBatch([...new Set(albumPool.map((t) => t.artist))]);
     const fits = (t) => artistTagCache.has(t.artist.toLowerCase()) &&
-      isHeavyTagged(artistTagCache.get(t.artist.toLowerCase()), HARD_TAGS) === (mode === "hard");
+      isHeavyTagged(artistTagCache.get(t.artist.toLowerCase()), HARD_TAGS, t.artist) === (mode === "hard");
     const fitting = albumPool.filter(fits);
     log(`Albums that fit ${mode}: ${new Set(fitting.map((t) => t.album)).size} of ${new Set(albumPool.map((t) => t.album)).size}`);
 
@@ -1126,7 +1154,7 @@ async function findSeeds(accessToken, tracklists, lastfmData, feedback, bucketIn
     const blocked = [];
     const kept = seeds.filter((s) => {
       const tags = artistTagCache.get(s.artist.toLowerCase()) || [];
-      if (isHeavyTagged(tags, MODE.seedGenreBlocklist)) {
+      if (isHeavyTagged(tags, MODE.seedGenreBlocklist, s.artist)) {
         blocked.push(s.artist);
         return false;
       }
@@ -1146,7 +1174,7 @@ async function findSeeds(accessToken, tracklists, lastfmData, feedback, bucketIn
   // throws away later.
   if (mode === "hard") {
     await fetchArtistTagsBatch([...new Set(seeds.map((s) => s.artist))]);
-    const kept = seeds.filter((s) => isHeavyTagged(artistTagCache.get(s.artist.toLowerCase()) || [], HARD_TAGS));
+    const kept = seeds.filter((s) => isHeavyTagged(artistTagCache.get(s.artist.toLowerCase()) || [], HARD_TAGS, s.artist));
     if (kept.length < seeds.length) log(`Dropped ${seeds.length - kept.length} non-heavy seeds from hard`);
     seeds.length = 0;
     seeds.push(...kept);
@@ -1801,7 +1829,7 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
     // Artists whose tags couldn't be fetched stay in: they came from heavy
     // seeds, and MusicBrainz throttling shouldn't empty the playlist.
     const unknown = (c) => !artistTagCache.has(c.artist.toLowerCase());
-    const filtered = candidates.filter((c) => unknown(c) || tagsMatchAllowlist(c.genres, MODE.genreAllowlist));
+    const filtered = candidates.filter((c) => unknown(c) || isHeavyTagged(c.genres || [], MODE.genreAllowlist, c.artist));
     const cut = before - filtered.length;
     log(`Genre filter [${mode}]: kept ${filtered.length}/${before} candidates (cut ${cut} that didn't match hard tags, ${candidates.filter(unknown).length} untagged kept)`);
     candidates.length = 0;
@@ -1818,7 +1846,7 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
     const before = candidates.length;
     const dropped = [];
     const kept = candidates.filter((c) => {
-      if (isHeavyTagged(c.genres || [], MODE.seedGenreBlocklist)) {
+      if (isHeavyTagged(c.genres || [], MODE.seedGenreBlocklist, c.artist)) {
         dropped.push(c.artist);
         return false;
       }
