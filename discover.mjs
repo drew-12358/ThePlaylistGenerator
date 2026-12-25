@@ -78,6 +78,8 @@ const DECISIVE_HARD_TAGS = new Set([
   "speed metal", "power metal", "metalcore", "deathcore", "djent", "mathcore",
   "grindcore", "powerviolence", "industrial", "industrial rock", "ebm", "aggrotech",
   "rapcore", "rap metal",
+  // Drum and bass belongs in Heavy; liquid funk stays ambiguous.
+  "drum and bass", "dnb", "drum'n'bass", "neurofunk",
 ]);
 const HARD_TAG_TO_GROUP = new Map();
 for (const [group, tags] of Object.entries(HARD_TAG_GROUPS)) {
@@ -111,7 +113,6 @@ const MODE_CONFIG = {
   },
   chill: {
     playlistName: "Discovery Chill",
-    seedFile: "my-seeds.json",
     albumsFile: "my-albums.json",
     genreAllowlist: null,
     // Heavy artists are excluded as SEEDS only — chill's output stays genre-open
@@ -120,19 +121,23 @@ const MODE_CONFIG = {
     // Fraction of the candidate pool the artist-discovery pass may claim before
     // track.getSimilar runs. Chill is the exploration mode — wide swings across
     // the whole collection are wanted, including pop the seeds don't predict.
-    artistDiscoveryBudget: 0.75,
+    // No Deezer artist discovery: ListenBrainz's song-by-song similarity fills
+    // the pool, with Deezer artist radio only for seeds it has no data for.
+    artistDiscoveryBudget: 0,
+    // When ListenBrainz has nothing for a seed, fill from random tracks on your
+    // own albums instead of Deezer's artist-level guesses.
+    albumFallback: true,
     decadeTargets: { "70s": 0.08, "80s": 0.20, "90s": 0.20, "00s": 0.20, "10s": 0.20, "20s": 0.12 },
     description: "Fresh discoveries, curated by AI.",
     tagline: "a diverse music collection, not a genre playlist",
   },
   hard: {
     playlistName: "Discovery Heavy",
-    seedFile: "my-seeds-hard.json",
     albumsFile: "my-albums.json",
     genreAllowlist: HARD_TAGS,
     // Hard mode leans entirely on artist discovery — the genre allowlist needs a
     // deep pool to filter against, and this is what already made it work.
-    artistDiscoveryBudget: 1.0,
+    artistDiscoveryBudget: 0.5,
     decadeTargets: { "70s": 0, "80s": 0.05, "90s": 0.25, "00s": 0.25, "10s": 0.25, "20s": 0.20 },
     description: "Heavy cuts — DnB, metal, industrial, hardcore.",
     tagline: "heavy music only — DnB, metal, industrial, hardcore. Reject anything that doesn't hit hard",
@@ -156,7 +161,7 @@ const SCOPES = [
 
 const args = process.argv.slice(2);
 const forceAuth = args.includes("--auth");
-const trackCount = parseInt(args[args.indexOf("--count") + 1]) || 60;
+const trackCount = parseInt(args[args.indexOf("--count") + 1]) || 10;
 const diversity = args[args.indexOf("--diversity") + 1] || "high";
 const excludeRuns = args.includes("--exclude-runs")
   ? parseInt(args[args.indexOf("--exclude-runs") + 1]) || 0
@@ -414,7 +419,7 @@ async function loadArtistTagCache() {
 
 async function saveArtistTagCache() {
   for (const [k, tags] of artistTagCache.entries()) {
-    if (!_artistTagDiskCache[k] || !_artistTagDiskCache[k].fetchedAt) {
+    if (!_artistTagDiskCache[k]?.fetchedAt || Date.now() - _artistTagDiskCache[k].fetchedAt >= CACHE_TTL_MS) {
       _artistTagDiskCache[k] = { tags, fetchedAt: Date.now() };
     }
   }
@@ -435,6 +440,28 @@ async function fetchArtistTags(artistName) {
     .map((t) => t.name.toLowerCase());
   artistTagCache.set(key, tags);
   return tags;
+}
+
+// ListenBrainz returns MusicBrainz artist tags for many recordings in one call,
+// so artists whose songs carry a recording ID skip the one-per-second
+// MusicBrainz search. `entries` are { artist, mbid } pairs.
+async function prefillTagsFromListenBrainz(entries) {
+  const byMbid = new Map();
+  for (const e of entries) {
+    if (e.mbid && !artistTagCache.has(e.artist.toLowerCase())) byMbid.set(e.mbid, e.artist.toLowerCase());
+  }
+  const mbids = [...byMbid.keys()];
+  let filled = 0;
+  for (let i = 0; i < mbids.length; i += 50) {
+    const chunk = mbids.slice(i, i + 50);
+    const data = await getJson(`https://api.listenbrainz.org/1/metadata/recording/?recording_mbids=${chunk.join(",")}&inc=artist%20tag`);
+    for (const [mbid, rec] of Object.entries(data || {})) {
+      const artist = byMbid.get(mbid);
+      const tags = (rec.tag?.artist || []).map((t) => t.tag.toLowerCase());
+      if (artist && tags.length && !artistTagCache.has(artist)) { artistTagCache.set(artist, tags); filled++; }
+    }
+  }
+  if (filled) log(`Genre tags: ${filled} artists filled in bulk from ListenBrainz`);
 }
 
 async function fetchArtistTagsBatch(artistNames) {
@@ -478,7 +505,7 @@ async function loadArtistSimilarCache() {
 
 async function saveArtistSimilarCache() {
   for (const [k, artists] of artistSimilarCache.entries()) {
-    if (!_artistSimilarDiskCache[k] || !_artistSimilarDiskCache[k].fetchedAt) {
+    if (!_artistSimilarDiskCache[k]?.fetchedAt || Date.now() - _artistSimilarDiskCache[k].fetchedAt >= CACHE_TTL_MS) {
       _artistSimilarDiskCache[k] = { artists, fetchedAt: Date.now() };
     }
   }
@@ -512,7 +539,7 @@ async function loadArtistTopTracksCache() {
 
 async function saveArtistTopTracksCache() {
   for (const [k, tracks] of artistTopTracksCache.entries()) {
-    if (!_artistTopTracksDiskCache[k] || !_artistTopTracksDiskCache[k].fetchedAt) {
+    if (!_artistTopTracksDiskCache[k]?.fetchedAt || Date.now() - _artistTopTracksDiskCache[k].fetchedAt >= CACHE_TTL_MS) {
       _artistTopTracksDiskCache[k] = { tracks, fetchedAt: Date.now() };
     }
   }
@@ -640,7 +667,24 @@ async function saveSongRangeCache() {
 
 // Deezer's artist radio: tracks from the artist and similar artists, in the
 // shape the candidate loop reads. Same-artist tracks are filtered there.
-async function similarTracksFor(artistName) {
+// ListenBrainz finds songs played in the same listening sessions as the seed
+// song, so one unusual song by a broad artist gets its own neighbours. Deezer
+// only knows artist-to-artist similarity, so it is the backup for seeds that
+// ListenBrainz has no recording ID or no data for.
+const LB_SIMILAR_ALGORITHM = "session_based_days_9000_session_300_contribution_5_threshold_15_limit_50_skip_30";
+const similaritySource = { listenbrainz: 0, deezer: 0 };
+let albumTracklists = null; // set in main; read by the album fallback
+async function similarTracksFor(artistName, recordingMbid = null) {
+  if (recordingMbid) {
+    const rows = await getJson(`https://labs.api.listenbrainz.org/similar-recordings/json?recording_mbids=${recordingMbid}&algorithm=${LB_SIMILAR_ALGORITHM}`);
+    if (Array.isArray(rows) && rows.length > 0) {
+      similaritySource.listenbrainz++;
+      const top = rows[0].score || 1;
+      return rows.map((r) => ({ artist: { name: r.artist_credit_name }, name: r.recording_name, mbid: r.recording_mbid, match: (r.score || 0) / top }));
+    }
+  }
+  if (MODE.albumFallback) return [];
+  similaritySource.deezer++;
   const tracks = await deezerArtist(artistName, "radio?limit=50");
   return tracks.map((t, i) => ({ artist: { name: t.artist.name }, name: t.title, match: 1 - i / tracks.length }));
 }
@@ -892,44 +936,44 @@ async function findSeeds(accessToken, tracklists, lastfmData, feedback, bucketIn
     playCountLookup.set(fuzzyKey(t.artist, t.name), t.playCount || 0);
   }
 
-  // Get recent listening from Spotify
-  const [recentlyPlayed, topTracksShort, topTracksMedium] = await Promise.all([
-    spotifyGet("/me/player/recently-played", accessToken, { limit: 50 }),
-    spotifyGet("/me/top/tracks", accessToken, { time_range: "short_term", limit: 50 }),
-    spotifyGet("/me/top/tracks", accessToken, { time_range: "medium_term", limit: 50 }),
-  ]);
-
-  // Collect unique tracks from recent listening
-  const recentTracks = new Map();
-  const addTrack = (t, source) => {
-    const key = `${t.artists?.[0]?.name} - ${t.name}`.toLowerCase()
-      .replace(/\s*[-–—]\s*(remaster|remastered|deluxe|bonus|remix|live|mono|stereo|radio|single|album|edit|\d{4}).*$/i, "");
-    if (!recentTracks.has(key)) {
-      recentTracks.set(key, { artist: t.artists?.[0]?.name, track: t.name, source });
-    }
-  };
-
-  for (const item of recentlyPlayed.items || []) addTrack(item.track, "recent");
-  for (const t of topTracksShort.items || []) addTrack(t, "top-short");
-  for (const t of topTracksMedium.items || []) addTrack(t, "top-medium");
-
-  // Match recent tracks against album collection → these become seeds
+  // Recent favourites: songs played at least twice in the last 90 days and
+  // not skipped, split between Chill and Heavy by artist genre tags. These
+  // replace hand-kept seed files, so the seeds follow what is actually played.
   const seeds = [];
   const addedKeys = new Set();
-  for (const [key, track] of recentTracks) {
-    if (MODE.seedFileOnly) break;
-    if (albumTrackLookup.has(key)) {
-      addedKeys.add(key);
-      seeds.push({
-        ...track,
-        ...albumTrackLookup.get(key),
-        source: track.source,
-        playCount: playCountLookup.get(key) || 0,
-      });
+  if (!MODE.seedFileOnly) {
+    const listens = (await loadJson(SCROBBLES_PATH))?.scrobbles || [];
+    const skipStore = (await loadJson(SKIPS_PATH)) || {};
+    const since = Date.now() / 1000 - 90 * 86400;
+    const counts = new Map();
+    for (const sc of listens) {
+      if (sc.ts < since) continue;
+      const k = fuzzyKey(sc.artist, sc.track);
+      const e = counts.get(k) || { artist: sc.artist, track: sc.track, n: 0, mbid: null };
+      e.n++;
+      e.mbid = sc.mbid || e.mbid;
+      counts.set(k, e);
     }
+    let favourites = [...counts].filter(([k, e]) => e.n >= 2 && !(skipStore[k]?.skips > skipStore[k]?.plays));
+    await prefillTagsFromListenBrainz(favourites.map(([, e]) => e));
+    await fetchArtistTagsBatch([...new Set(favourites.map(([, e]) => e.artist))]);
+    // An artist whose tag lookup failed this run can't be placed in Chill or
+    // Heavy, so it sits out rather than risk Meshuggah landing in Chill.
+    favourites = favourites.filter(([, e]) => artistTagCache.has(e.artist.toLowerCase()) &&
+      isHeavyTagged(artistTagCache.get(e.artist.toLowerCase()), HARD_TAGS) === (mode === "hard"));
+    // A random 40 each run keeps consecutive playlists from sharing seeds.
+    // ponytail: uniform sample; weight by play count if the mix feels random.
+    for (let i = favourites.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [favourites[i], favourites[j]] = [favourites[j], favourites[i]];
+    }
+    for (const [k, e] of favourites.slice(0, 40)) {
+      addedKeys.add(`${e.artist} - ${e.track}`.toLowerCase()
+        .replace(/\s*[-–—]\s*(remaster|remastered|deluxe|bonus|remix|live|mono|stereo|radio|single|album|edit|\d{4}).*$/i, ""));
+      seeds.push({ artist: e.artist, track: e.track, mbid: e.mbid, source: "recent", playCount: playCountLookup.get(k) || e.n });
+    }
+    log(`Recent favourites: ${seeds.length} seeds (of ${favourites.length} played 2+ times in 90 days for ${mode})`);
   }
-
-  log(`Found ${recentTracks.size} recent tracks, ${seeds.length} match your album collection`);
 
   // Feedback-liked tracks: always seeded with high priority — these are tracks
   // the user explicitly said "more like this" about
@@ -952,8 +996,8 @@ async function findSeeds(accessToken, tracklists, lastfmData, feedback, bucketIn
 
   // Load emerging favourites from mode-specific seed file
   const projectDir = new URL(".", import.meta.url).pathname;
-  const mySeedsPath = join(projectDir, MODE.seedFile);
-  try {
+  const mySeedsPath = join(projectDir, MODE.seedFile || "");
+  if (MODE.seedFile) try {
     const seedData = JSON.parse(await readFile(mySeedsPath, "utf8"));
     // Randomly sample ~60% of favourites per run to vary the seed pool
     const pool = [...(seedData.tracks || [])];
@@ -1004,6 +1048,7 @@ async function findSeeds(accessToken, tracklists, lastfmData, feedback, bucketIn
           track: track.name,
           album: albumData.spotifyName || albumKey,
           uri: track.uri,
+          mbid: track.mbid || null,
           key,
         });
       }
@@ -1016,9 +1061,20 @@ async function findSeeds(accessToken, tracklists, lastfmData, feedback, bucketIn
   const albumSeedTarget = targetTotal - historySeeds;
 
   if (!MODE.seedFileOnly && albumPool.length > 0 && albumSeedTarget > 0) {
+    // Only albums that fit this playlist: heavy artists' albums for Heavy, the
+    // rest for Chill. Artists whose genre can't be found sit out this run.
+    const oneTrackPerArtist = new Map();
+    for (const t of albumPool) if (t.mbid && !oneTrackPerArtist.has(t.artist)) oneTrackPerArtist.set(t.artist, t);
+    await prefillTagsFromListenBrainz([...oneTrackPerArtist.values()]);
+    await fetchArtistTagsBatch([...new Set(albumPool.map((t) => t.artist))]);
+    const fits = (t) => artistTagCache.has(t.artist.toLowerCase()) &&
+      isHeavyTagged(artistTagCache.get(t.artist.toLowerCase()), HARD_TAGS) === (mode === "hard");
+    const fitting = albumPool.filter(fits);
+    log(`Albums that fit ${mode}: ${new Set(fitting.map((t) => t.album)).size} of ${new Set(albumPool.map((t) => t.album)).size}`);
+
     // Pick one representative track per album, then shuffle and take albumSeedTarget
     const albumGroups = new Map();
-    for (const t of albumPool) {
+    for (const t of fitting) {
       const albumLower = t.album?.toLowerCase() || t.key;
       if (!albumGroups.has(albumLower)) albumGroups.set(albumLower, []);
       albumGroups.get(albumLower).push(t);
@@ -1046,6 +1102,7 @@ async function findSeeds(accessToken, tracklists, lastfmData, feedback, bucketIn
         track: t.track,
         album: t.album,
         uri: t.uri,
+        mbid: t.mbid,
         source: "all-time-album",
         playCount: playCountLookup.get(t.key) || 0,
       });
@@ -1082,6 +1139,31 @@ async function findSeeds(accessToken, tracklists, lastfmData, feedback, bucketIn
       seeds.length = 0;
       seeds.push(...kept);
     }
+  }
+
+  // Heavy keeps only heavy seeds. Album picks are random across the whole
+  // collection, and a soul album seed only feeds candidates the genre filter
+  // throws away later.
+  if (mode === "hard") {
+    await fetchArtistTagsBatch([...new Set(seeds.map((s) => s.artist))]);
+    const kept = seeds.filter((s) => isHeavyTagged(artistTagCache.get(s.artist.toLowerCase()) || [], HARD_TAGS));
+    if (kept.length < seeds.length) log(`Dropped ${seeds.length - kept.length} non-heavy seeds from hard`);
+    seeds.length = 0;
+    seeds.push(...kept);
+  }
+
+  // Seeds without a recording ID (album picks, Chill #2's list) need one for
+  // ListenBrainz similarity. The lookup needs a free ListenBrainz user token;
+  // without it those seeds fall back to Deezer.
+  if (process.env.LISTENBRAINZ_TOKEN) {
+    let found = 0;
+    for (const sd of seeds.filter((x) => !x.mbid)) {
+      const q = new URLSearchParams({ artist_name: sd.artist, recording_name: sd.track });
+      const hit = await getJson(`https://api.listenbrainz.org/1/metadata/lookup/?${q}`,
+        { Authorization: `Token ${process.env.LISTENBRAINZ_TOKEN}` });
+      if (hit?.recording_mbid) { sd.mbid = hit.recording_mbid; found++; }
+    }
+    log(`ListenBrainz recording IDs: ${found} found for seeds that had none`);
   }
 
   // Tag every seed with bucketAffinity (scrobble count in current time bucket)
@@ -1121,7 +1203,16 @@ async function findSeeds(accessToken, tracklists, lastfmData, feedback, bucketIn
   // so seeds with the same score don't always appear in the same order.
   shuffle(fresh);
   fresh.sort((a, b) => (b.bucketAffinity || 0) - (a.bucketAffinity || 0));
-  const reordered = [...fresh, ...shuffle(used)];
+  // Alternate album seeds with listening seeds. Querying stops when the pool
+  // is full, so seeds at the back of the queue may never get a turn.
+  const albumFresh = fresh.filter((s) => s.source === "all-time-album");
+  const otherFresh = fresh.filter((s) => s.source !== "all-time-album");
+  const alternated = [];
+  for (let i = 0; i < Math.max(albumFresh.length, otherFresh.length); i++) {
+    if (otherFresh[i]) alternated.push(otherFresh[i]);
+    if (albumFresh[i]) alternated.push(albumFresh[i]);
+  }
+  const reordered = [...alternated, ...shuffle(used)];
   if (used.length > 0) {
     log(`Seed rotation: ${fresh.length} fresh first, ${used.length} recently-used last`);
   }
@@ -1245,7 +1336,8 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
   // Additionally, seeds in the top quartile by bucket-affinity (matching the
   // current weekday/time-band) get +1 extra slot so the playlist reflects
   // what the user actually listens to in this context.
-  const baseSeed = Math.max(3, Math.ceil(targetCount / seeds.length));
+  // Small pools take one or two songs per seed so many seeds get a say.
+  const baseSeed = Math.max(1, Math.ceil(targetCount / seeds.length));
   const sortedByPlays = [...seeds].sort((a, b) => (a.playCount || 0) - (b.playCount || 0));
   const seedSlots = new Map();
 
@@ -1265,6 +1357,9 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
     else if (pct >= 0.75) slots = Math.max(2, baseSeed - 1);
     const seedKey = fuzzyKey(sortedByPlays[i].artist, sortedByPlays[i].track);
     if (bucketBoosted.has(seedKey)) slots += 1;
+    // At one song per seed the weighting only concentrates a small pool on a
+    // few seeds, so every seed gets exactly one.
+    if (baseSeed === 1) slots = 1;
     seedSlots.set(seedKey, slots);
   }
   if (bucketBoosted.size > 0) {
@@ -1507,7 +1602,7 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
     const maxForThisSeed = seedSlots.get(seedKey) ?? baseSeed;
 
     try {
-      const similarTracks = await similarTracksFor(seed.artist);
+      const similarTracks = await similarTracksFor(seed.artist, seed.mbid);
       apiCalls++;
       let seedMatches = 0;
 
@@ -1541,6 +1636,7 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
           similarTo: `${seed.artist} - ${seed.track}`,
           matchScore: parseFloat(sim.match) || 0,
           seedSource: seed.source,
+          mbid: sim.mbid,
         });
         seedMatches++;
       }
@@ -1553,6 +1649,32 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
     } catch {
       // Skip failed lookups
     }
+  }
+
+  log(`  Similar songs from ListenBrainz for ${similaritySource.listenbrainz} seeds, Deezer artist radio for ${similaritySource.deezer}`);
+
+  // Album fallback: top up with random tracks from the listener's own albums.
+  if (MODE.albumFallback && candidates.length < targetCount) {
+    const pool = Object.values(albumTracklists || {}).flatMap((a) => (a.tracks || []).map((t) => ({ ...t, album: a.spotifyName })));
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    let added = 0;
+    for (const t of pool) {
+      if (candidates.length >= targetCount) break;
+      const key = `${t.artist} - ${t.name}`.toLowerCase();
+      const normalizedKey = key.replace(/\s*[-–—]\s*(remaster|remastered|deluxe|bonus|remix|live|mono|stereo|radio|single|album|edit|\d{4}).*$/i, "");
+      const alias = resolveArtistAlias(t.artist.toLowerCase());
+      if (seedTrackKeys.has(normalizedKey) || excludeKeys.has(normalizedKey) || seenTracks.has(key) || recentlyPlayed.has(key)) continue;
+      if ((seenArtists.get(alias) || 0) >= MAX_PER_ARTIST) continue;
+      if (await isSignatureHit(t.artist, t.name)) continue;
+      seenTracks.add(key);
+      seenArtists.set(alias, (seenArtists.get(alias) || 0) + 1);
+      candidates.push({ artist: t.artist, track: t.name, similarTo: `your albums (${t.album || "random"})`, matchScore: 0, seedSource: "album" });
+      added++;
+    }
+    log(`  Album fallback: ${added} random tracks from your albums`);
   }
 
   // Second pass: if we still need more, use the best candidates as secondary seeds
@@ -1666,6 +1788,7 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
   }
 
   // Fetch artist tags for genre filtering + curation context
+  await prefillTagsFromListenBrainz(candidates);
   await fetchArtistTagsBatch(candidates.map((c) => c.artist));
   for (const c of candidates) {
     c.genres = artistTagCache.get(c.artist.toLowerCase()) || [];
@@ -1684,7 +1807,7 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
     candidates.length = 0;
     candidates.push(...filtered);
     if (candidates.length === 0) {
-      throw new Error(`No candidates survived the hard-mode genre filter. Check seeds in ${MODE.seedFile} — they need to trace back to heavy music.`);
+      throw new Error(`No candidates survived the hard-mode genre filter. Seeds need to trace back to heavy music: recent heavy listening or heavy albums in my-albums.json.`);
     }
   }
 
@@ -2841,6 +2964,7 @@ async function main() {
 
     // 1. Find seeds: recent listening that matches your album collection
     const tracklists = await loadTracklists();
+    albumTracklists = tracklists;
     if (Object.keys(tracklists).length === 0) {
       console.error(`\nNo tracklist data found for mode '${mode}'. Check ${MODE.albumsFile} and run 'node fetch-tracklists.mjs'.`);
       process.exit(1);
@@ -2892,7 +3016,7 @@ async function main() {
     if (seeds.length === 0) {
       console.error(`\nNo seeds found for mode '${mode}'.`);
       if (mode === "hard") {
-        console.error(`Create ${MODE.seedFile} with some heavy-music tracks, or listen to heavy tracks from your album collection.`);
+        console.error("Listen to some heavy music (2+ plays of a song in 90 days), or add heavy albums to my-albums.json.");
       } else {
         console.error("Try listening to some tracks from your my-albums.json albums, then run again.");
       }
@@ -2908,7 +3032,7 @@ async function main() {
     // while the exclusion set stayed just as large.
     const rawTarget = MODE.genreAllowlist
       ? Math.round(trackCount * 6)
-      : Math.max(Math.round(trackCount * 1.4), trackCount + 50);
+      : trackCount * 3;
     let candidateTracks = await findCandidates(seeds, recentlyPlayed, tokens.access_token, rawTarget, excludeRuns, feedback, lastfmData);
 
     if (MODE.vocalRange) {

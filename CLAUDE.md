@@ -8,6 +8,8 @@ The key insight: your Spotify listening history seeds Last.fm's similarity engin
 ## Architecture
 
 > **2026-12 data source change:** Last.fm's API became Pro-only. Similar artists, artist radio (replaces `track.getSimilar`) and top tracks now come from Deezer; genre tags from MusicBrainz; listen history from ListenBrainz (`fetch-scrobbles.mjs`, env `LISTENBRAINZ_USER`); play counts are computed from `scrobbles.json`. Mentions of Last.fm below describe the old design.
+>
+> **2026-12 discovery change (Chill and Heavy):** seeds are your recent favourites (songs played 2+ times in 90 days, not skipped) plus ~30% random tracks from albums in `my-albums.json` that fit the playlist, split by artist genre tags. `my-seeds.json` and `my-seeds-hard.json` are gone; Chill #2 still uses `my-seeds-sing.json`. Similar songs come from ListenBrainz's song-by-song similarity (sessions), using recording IDs kept in `scrobbles.json` and `tracklists.json`. Chill has no Deezer step; when ListenBrainz falls short it tops up with random album tracks. Heavy still uses Deezer artist discovery for half its pool.
 
 ### Data pipeline (run once / periodically)
 

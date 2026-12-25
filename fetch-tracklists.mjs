@@ -356,6 +356,22 @@ async function main() {
     await sleep(150);
   }
 
+  // MusicBrainz recording IDs, so album tracks can seed ListenBrainz's
+  // song-by-song similarity. Looked up once per album and kept.
+  const unchecked = Object.values(tracklists).filter((a) => a.tracks?.length && !a.mbidsChecked);
+  if (unchecked.length) log(`Looking up MusicBrainz recording IDs for ${unchecked.length} albums...`);
+  let matched = 0;
+  for (const a of unchecked) {
+    const ids = await musicbrainzRecordings(a.source?.artist || a.tracks[0].artist, a.source?.album || a.spotifyName, a.tracks.map((t) => t.name));
+    if (ids === null) continue; // MusicBrainz not answering; retry next run
+    for (const t of a.tracks) {
+      t.mbid = ids.get(normTitle(t.name)) || null;
+      if (t.mbid) matched++;
+    }
+    a.mbidsChecked = true;
+  }
+  if (unchecked.length) log(`  ${matched} tracks matched to a recording ID`);
+
   // Final save
   await saveProgress(tracklists);
 
@@ -378,6 +394,27 @@ async function main() {
   }
 
   console.log("");
+}
+
+function normTitle(t) {
+  return t.toLowerCase().replace(/\s+-\s+.*$/, "").replace(/\(.*?\)|\[.*?\]/g, "").replace(/[^a-z0-9]/g, "");
+}
+
+// ListenBrainz's bulk lookup: artist, song and album names in, recording
+// IDs out, one request per album. Map of normalised title -> recording ID;
+// null if ListenBrainz didn't answer.
+// If the album name doesn't match MusicBrainz's, retry on artist and song alone.
+async function musicbrainzRecordings(artist, album, titles, withAlbum = true) {
+  const body = titles.map((t) => ({ artist_credit_name: artist, recording_name: t.replace(/\s+-\s+.*$/, ""), ...(withAlbum ? { release_name: album } : {}) }));
+  try {
+    const res = await fetch(`https://labs.api.listenbrainz.org/${withAlbum ? "acrr" : "acr"}-lookup/json`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(30000),
+    });
+    if (!res.ok) return null;
+    const ids = new Map((await res.json()).map((r) => [normTitle(r.recording_name), r.recording_mbid]));
+    if (!ids.size && withAlbum) return musicbrainzRecordings(artist, album, titles, false);
+    return ids;
+  } catch { return null; }
 }
 
 async function saveProgress(tracklists) {

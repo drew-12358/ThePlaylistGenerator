@@ -65,11 +65,15 @@ async function fetchPage(maxTs) {
 function normalize(listen) {
   const m = listen.track_metadata || {};
   if (!listen.listened_at || !m.artist_name || !m.track_name) return null;
-  return { artist: m.artist_name, track: m.track_name, album: m.release_name || "", ts: listen.listened_at };
+  const mbid = m.mbid_mapping?.recording_mbid || m.additional_info?.recording_mbid || null;
+  return { artist: m.artist_name, track: m.track_name, album: m.release_name || "", ts: listen.listened_at, mbid };
 }
 
 async function main() {
-  const existing = forceFull ? null : await loadJson(SCROBBLES_PATH);
+  // Listens saved before recording IDs were kept get refetched once in full.
+  const prior = await loadJson(SCROBBLES_PATH);
+  const full = forceFull || Boolean(prior?.scrobbles?.some((s) => !("mbid" in s)));
+  const existing = full ? null : prior;
   const lastTs = existing?.lastFetchedTs || 0;
   const cached = new Map();
   if (existing?.scrobbles) {
@@ -77,7 +81,7 @@ async function main() {
   }
 
   console.log(`User: ${LISTENBRAINZ_USER}`);
-  console.log(`Mode: ${forceFull ? "full backfill" : (lastTs ? `incremental from ${new Date(lastTs * 1000).toISOString()}` : "first run (full)")}`);
+  console.log(`Mode: ${full ? "full backfill" : (lastTs ? `incremental from ${new Date(lastTs * 1000).toISOString()}` : "first run (full)")}`);
   console.log(`Cached scrobbles: ${cached.size}`);
 
   let added = 0;
@@ -98,7 +102,7 @@ async function main() {
     for (const l of listens) {
       const s = normalize(l);
       if (!s) continue;
-      if (!forceFull && s.ts <= lastTs) { reachedCached = true; break; }
+      if (!full && s.ts <= lastTs) { reachedCached = true; break; }
       const key = `${s.ts}:${s.artist}:${s.track}`;
       if (!cached.has(key)) { cached.set(key, s); newOnPage++; added++; }
     }
