@@ -713,16 +713,25 @@ async function similarTracksFor(artistName, recordingMbid = null) {
 // (1%) are not. Without counts, fall back to the tag-name rule below.
 const HEAVY_VOTE_SHARE = 0.3;
 const HEAVY_TAG_PATTERN = /metal|metalcore|hardcore|drum and bass|industrial|grindcore|djent/;
+// Grunge, punk (not post-punk), hard rock and party rap count as Heavy too.
+// Not for Chill #2, whose seeds include grunge ballads. Party rap has no tag
+// of its own on MusicBrainz, so those artists are named here.
+const ENERGETIC_TAG_PATTERN = /grunge|(?<!post-)punk|hard rock|stoner rock|rap rock|rapcore|party rap/;
+const PARTY_RAP_ARTISTS = new Set(["house of pain", "cypress hill", "beastie boys", "ol' dirty bastard"]);
+
 function isHeavyTagged(tags, blocklist, artist) {
   if (!blocklist) return false;
+  const energetic = mode !== "sing";
+  if (energetic && artist && PARTY_RAP_ARTISTS.has(artist.toLowerCase())) return true;
+  const isHeavyTag = (name) => blocklist.has(name) || DECISIVE_HARD_TAGS.has(name) || HEAVY_TAG_PATTERN.test(name) ||
+    (energetic && ENERGETIC_TAG_PATTERN.test(name));
   const raw = artist && artistTagVotes.get(artist.toLowerCase());
   if (raw?.length) {
     const total = raw.reduce((sum, t) => sum + t.count, 0);
-    const heavy = raw.filter((t) => blocklist.has(t.name) || DECISIVE_HARD_TAGS.has(t.name) || HEAVY_TAG_PATTERN.test(t.name))
-      .reduce((sum, t) => sum + t.count, 0);
+    const heavy = raw.filter((t) => isHeavyTag(t.name)).reduce((sum, t) => sum + t.count, 0);
     return heavy / total >= HEAVY_VOTE_SHARE;
   }
-  if (tags.some((t) => DECISIVE_HARD_TAGS.has(t))) return true;
+  if (tags.some((t) => DECISIVE_HARD_TAGS.has(t) || (energetic && ENERGETIC_TAG_PATTERN.test(t)))) return true;
   return tagsMatchAllowlist(tags, blocklist, 2);
 }
 
