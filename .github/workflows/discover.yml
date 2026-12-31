@@ -54,7 +54,6 @@ jobs:
         env:
           SPOTIFY_CONFIG: ${{ secrets.SPOTIFY_CONFIG }}
           SPOTIFY_TOKENS: ${{ secrets.SPOTIFY_TOKENS }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           LISTENBRAINZ_USER: ${{ secrets.LISTENBRAINZ_USER }}
         run: |
           set -euo pipefail
@@ -63,10 +62,7 @@ jobs:
           # Always take tokens from the secret. Preferring the cached copy meant a
           # revoked cached token could never be replaced, deadlocking every run.
           printf '%s' "$SPOTIFY_TOKENS" > ~/.spotify-discover/tokens.json
-          {
-            echo "ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY"
-            echo "LISTENBRAINZ_USER=$LISTENBRAINZ_USER"
-          } > .env
+          echo "LISTENBRAINZ_USER=$LISTENBRAINZ_USER" > .env
 
       # Fetches tracklists for albums added to my-albums.json since the last run
       # (or all of them if the cache missed). Already-fetched albums are skipped.

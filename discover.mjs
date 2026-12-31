@@ -1729,7 +1729,7 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
     }
     let added = 0;
     for (const { a } of ranked) {
-      if (added >= Math.ceil(targetCount * 0.6)) break;
+      if (added >= Math.ceil(targetCount * 0.25)) break;
       const tracks = [...a.tracks].sort(() => Math.random() - 0.5);
       for (const t of tracks) {
         const key = `${t.artist} - ${t.name}`.toLowerCase();
@@ -2098,40 +2098,6 @@ async function getConfig() {
   await saveJson(CONFIG_PATH, config);
   console.log(`\nConfig saved to ${CONFIG_PATH}`);
   return config;
-}
-
-// ---------------------------------------------------------------------------
-// Claude API config
-// ---------------------------------------------------------------------------
-
-async function getClaudeApiKey() {
-  const config = await loadJson(CONFIG_PATH);
-  if (config?.claudeApiKey) return config.claudeApiKey;
-
-  // Check env var
-  if (process.env.ANTHROPIC_API_KEY) {
-    const updated = { ...config, claudeApiKey: process.env.ANTHROPIC_API_KEY };
-    await saveJson(CONFIG_PATH, updated);
-    return process.env.ANTHROPIC_API_KEY;
-  }
-
-  console.log("\nClaude API key needed for music recommendations.");
-  console.log("Get one at: https://console.anthropic.com/\n");
-
-  const readline = await import("node:readline");
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const ask = (q) => new Promise((res) => rl.question(q, res));
-  const key = (await ask("Anthropic API Key: ")).trim();
-  rl.close();
-
-  if (!key) {
-    console.error("API key is required.");
-    process.exit(1);
-  }
-
-  const updated = { ...(config || {}), claudeApiKey: key };
-  await saveJson(CONFIG_PATH, updated);
-  return key;
 }
 
 // ---------------------------------------------------------------------------
@@ -2682,110 +2648,6 @@ function antiCluster(tracks) {
 // Curate and sequence the playlist
 // ---------------------------------------------------------------------------
 
-async function curatePlaylist(resolvedTracks, claudeApiKey, targetCount, runHistory) {
-  logStep("3b/4", `Curating ${targetCount} tracks from ${resolvedTracks.length} candidates into a cohesive playlist...`);
-
-  const feedbackSection = buildFeedbackSection(runHistory);
-  if (feedbackSection) log("Injecting feedback from previous run into curation prompt");
-
-  const RECENT_SOURCES = new Set(["recent", "top-short", "top-medium", "favourite"]);
-  const trackList = resolvedTracks.map((t, i) => {
-    const matchPct = t.matchScore != null ? `${(t.matchScore * 100).toFixed(0)}%` : "?";
-    const genres = t.genres?.length > 0 ? ` | genre: ${t.genres.join(", ")}` : "";
-    const vibe = t.seedSource === "acclaimed" ? "new-acclaimed" : RECENT_SOURCES.has(t.seedSource) ? "recent" : "library";
-    const pop = t.popularity != null ? ` | popularity: ${t.popularity}` : "";
-    const range = MODE.vocalRange ? ` | vocal range: ${t.vocalRange ? `${t.vocalRange.low}-${t.vocalRange.high}` : "unknown"}` : "";
-    return `${i + 1}. ${t.artist} — ${t.name} | album: ${t.album || "?"} (${t.year || "?"}) | match: ${matchPct} | seed: ${t.similarTo || t.seedInfo || "?"} | vibe: ${vibe}${pop}${range}${genres}`;
-  }).join("\n");
-
-  const dt = MODE.decadeTargets;
-  const decadeLine = Object.entries(dt)
-    .filter(([, pct]) => pct > 0)
-    .map(([d, pct]) => `${Math.round(targetCount * pct)} from the ${d}`)
-    .join(", ");
-
-  const genreRuleLine = MODE.genreAllowlist
-    ? `GENRE: Every candidate has already been filtered to heavy music (DnB, metal, industrial, hardcore, etc.). Keep it that way — the playlist should hit hard throughout. Prefer variety within heavy music (e.g. don't stack 15 thrash metal tracks — mix in DnB, industrial, hardcore). No single sub-genre should exceed ~30%.`
-    : `GENRE BALANCE: No single genre should exceed ~25% of the final playlist (~${Math.round(targetCount * 0.25)} tracks). If you see 15 hip-hop candidates, you must cut most of them. Same for any genre that dominates. The playlist should feel like ${MODE.tagline}.`;
-
-  const prompt = `You are a playlist curator. You have ${resolvedTracks.length} candidate tracks. You MUST select EXACTLY ${targetCount} of them — no more, no less. You are CUTTING ${resolvedTracks.length - targetCount} tracks. Arrange the selected ${targetCount} in an order that flows well.
-
-MODE: ${mode} — ${MODE.tagline}
-
-CANDIDATE TRACKS:
-${trackList}
-
-TASK: Select EXACTLY ${targetCount} tracks. You MUST cut ${resolvedTracks.length - targetCount} tracks. Return exactly ${targetCount} track numbers.
-
-WHAT TO CUT:
-- ${genreRuleLine}
-- DECADE BALANCE: Target approximately: ${decadeLine}. This is important — respect the per-mode decade weighting.
-- Tracks with match scores below 10% UNLESS they're genuinely adventurous or unexpected picks. A 5% deep cut from an interesting artist is worth keeping. A 0% classic rock radio staple everyone already knows is not.
-- If an artist appears 3+ times, cut down to the best 2
-- If multiple tracks share the same seed source, keep the strongest 1-2 and cut the rest
-- Between two tracks that serve the same mood/energy/genre role, cut the weaker one
-- NEW & ACCLAIMED: Keep ${Math.round(targetCount * 0.3)} tracks marked "vibe: new-acclaimed" (if that many exist). They come from critics' top albums of the 2020s, matched to the user's genres; their 0% match score is expected, and the vibe and novelty rules below don't apply to them. They count toward the 20s decade target
-- VIBE PRIORITY: When choosing between two tracks of similar quality, prefer candidates marked "vibe: recent" — these trace back to the user's current listening and capture their current mood. Aim for ~60% of the final playlist to come from recent-listening seeds
-- NOVELTY PRIORITY: This is a DISCOVERY playlist — the user wants to find tracks they've NEVER heard before. Tracks with Spotify popularity > 70 are likely already known to the user. Strongly prefer tracks with popularity 20-60 — these are quality tracks the user hasn't encountered. Only keep high-popularity tracks (>70) if they're genuinely from an obscure or unexpected artist. When in doubt, cut the familiar-sounding track and keep the surprising one
-
-HOW TO ORDER THE ${targetCount} YOU KEEP:
-- ANTI-CLUSTERING: NEVER place two tracks from the same artist, album, or seed next to each other. If you have 2 tracks from Artist X, place them at least 10 positions apart. Same for tracks from the same genre — don't put 3 hip-hop tracks in a row.
-- Flow naturally — think energy, mood, tempo, genre transitions between adjacent tracks
-- Create an arc: inviting opener, builds, shifts genre/mood a few times, satisfying closer
-- Alternate decades — interleave older and newer tracks throughout
-
-Respond with a JSON object containing a single key "tracks" whose value is an array of exactly ${targetCount} track numbers (1-indexed). Do NOT include any reasoning, just the JSON.
-
-Example: {"tracks": [14, 3, 27, 8, 41, ...]}${feedbackSection}`;
-
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": claudeApiKey,
-      "anthropic-version": "2023-06-01",
-    },
-    body: JSON.stringify({
-      model: "claude-sonnet-4-6",
-      max_tokens: 8192,
-      messages: [{ role: "user", content: prompt }],
-    }),
-  });
-
-  if (!res.ok) {
-    const err = await res.text();
-    throw new Error(`Curation API failed (${res.status}): ${err}`);
-  }
-
-  const data = await res.json();
-  const text = data.content?.[0]?.text || "";
-
-  // Extract the JSON array from Claude's response
-  const arrayMatch = text.match(/\[\s*(?:\d+\s*,\s*)*\d+\s*\]/);
-  if (!arrayMatch) {
-    throw new Error(`Curation returned no track list. Response: ${text.slice(0, 300)}`);
-  }
-
-  const order = JSON.parse(arrayMatch[0]);
-  if (order.length === 0) {
-    throw new Error("Curation returned empty track list");
-  }
-
-  // Map the ordered indices back to resolved tracks (1-indexed → 0-indexed)
-  const curated = [];
-  for (const idx of order) {
-    if (curated.length >= targetCount) break;
-    const track = resolvedTracks[idx - 1];
-    if (track && !curated.includes(track)) {
-      curated.push(track);
-    }
-  }
-
-  const result = antiCluster(curated);
-  log(`Curated ${result.length} tracks into sequenced playlist`);
-  return result;
-}
-
 // (resolveTracksOnSpotify removed — candidates come with Spotify URIs from tracklists.json)
 
 // ---------------------------------------------------------------------------
@@ -3024,7 +2886,6 @@ async function main() {
   try {
     // 0. Setup
     const config = await getConfig();
-    const claudeApiKey = await getClaudeApiKey();
     const tokens = await getSpotifyTokens(config);
 
     // 0b. Apply --like / --skip / --unrate flags against the last run, if any
@@ -3099,16 +2960,10 @@ async function main() {
       process.exit(1);
     }
 
-    // 2-3. Find candidates via Last.fm similarity → resolve on Spotify
-    // Hard mode needs a larger raw pool because the genre filter is strict — use 6× target
-    // so track.getSimilar processes all seeds rather than stopping early.
-    // Selection freedom is what the curator needs, and it is absolute, not
-    // proportional: 1.4x gave 84 candidates for 60 tracks (24 spare), but only
-    // 42 for 30 (6 spare), which left no room to balance decades or genres
-    // while the exclusion set stayed just as large.
-    const rawTarget = MODE.genreAllowlist
-      ? Math.round(trackCount * 6)
-      : trackCount * 3;
+    // 2-3. Find candidates and resolve on Spotify. The playlist is whatever
+    // survives (10-15 tracks): no LLM picks. Heavy asks for more because its
+    // genre filter cuts some afterwards.
+    const rawTarget = MODE.genreAllowlist ? Math.round(trackCount * 1.5) : trackCount + 2;
     let candidateTracks = await findCandidates(seeds, recentlyPlayed, tokens.access_token, rawTarget, excludeRuns, feedback, lastfmData);
 
     if (MODE.vocalRange) {
@@ -3127,13 +2982,13 @@ async function main() {
       for (const o of outOfRange.slice(0, 10)) log(`  out of range: ${o}`);
     }
 
-    log(`${candidateTracks.length} candidates ready for curation`);
+    log(`${candidateTracks.length} candidates survived`);
 
     // 4. Load run history for feedback loop (fresh, after flag mutations)
     const runHistory = await loadRunHistory();
 
-    // 5. Claude curates and sequences the final playlist
-    const curatedTracks = await curatePlaylist(candidateTracks, claudeApiKey, trackCount, runHistory);
+    // 5. Order so the same artist, album, seed and decade don't sit together
+    const curatedTracks = antiCluster(candidateTracks).slice(0, 15);
 
     // 6. Update playlist
     // Every lookup treats a failed API call as "no results", so a dead source
