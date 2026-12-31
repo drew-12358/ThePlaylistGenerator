@@ -7,39 +7,223 @@
     },
     {
       "artist": "Otis Redding",
-      "track": "(Sittin' On) The Dock of the Bay"
+      "track": "(Sittin' On) The Dock of the Bay",
+      "mbid": "01a99371-8e31-4380-924b-142146219676"
     },
     {
       "artist": "Eddie Vedder",
-      "track": "Society"
+      "track": "Society",
+      "mbid": "f24ed17a-99de-49fa-86eb-0d4bcb738808"
     },
     {
       "artist": "Eddie Vedder",
-      "track": "Guaranteed"
+      "track": "Guaranteed",
+      "mbid": "0a129bc1-48cd-4263-aef8-43e088682c7e"
     },
     {
       "artist": "Eddie Vedder",
-      "track": "Long Nights"
+      "track": "Long Nights",
+      "mbid": "e2ad56e4-5b31-4b78-9a55-a80004f23e70"
     },
     {
       "artist": "Chris Whitley",
-      "track": "Dirt Floor"
+      "track": "Dirt Floor",
+      "mbid": "ddd3a642-62e2-49a4-93ae-e9505f1e1365"
     },
     {
       "artist": "Chris Whitley",
-      "track": "Scrapyard Lullaby"
+      "track": "Scrapyard Lullaby",
+      "mbid": "7fc271f2-5a5b-45c5-8a84-4b467cfe15e2"
     },
     {
       "artist": "Chris Whitley",
-      "track": "Ball Peen Hammer"
+      "track": "Ball Peen Hammer",
+      "mbid": "1503f258-d6a2-43ee-8b4e-5fdbeefc6a01"
     },
     {
       "artist": "Supergroove",
-      "track": "For Whatever Reason"
+      "track": "For Whatever Reason",
+      "mbid": "f72e83a4-23d8-4cd9-b947-9e3031b6e7a6"
     },
     {
       "artist": "Supergroove",
-      "track": "Sitting Inside My Head"
+      "track": "Sitting Inside My Head",
+      "mbid": "69d02784-414b-4c15-a575-561b6cfee9d6"
+    },
+    {
+      "artist": "Bill Withers",
+      "track": "Ain't No Sunshine",
+      "mbid": "3442b706-8cef-4053-ab3e-dca0283c41dc"
+    },
+    {
+      "artist": "Bill Withers",
+      "track": "Lovely Day",
+      "mbid": "2b03e9e9-0593-448d-898f-9a79c91cec34"
+    },
+    {
+      "artist": "Otis Redding",
+      "track": "Hard to Handle",
+      "mbid": "ea659313-9cd3-44a2-9c51-bbdb96e58bca"
+    },
+    {
+      "artist": "Otis Redding",
+      "track": "Try a Little Tenderness",
+      "mbid": "0109653e-af59-452d-9794-f5ef64408155"
+    },
+    {
+      "artist": "Leonard Cohen",
+      "track": "Suzanne",
+      "mbid": "dabf85e1-ce84-467b-a267-1e6a36b600ed"
+    },
+    {
+      "artist": "Leonard Cohen",
+      "track": "Hallelujah",
+      "mbid": "0ef6d5e2-78e3-43e8-a32c-36e28fed4834"
+    },
+    {
+      "artist": "Commodores",
+      "track": "Easy",
+      "mbid": "9e7e019e-a320-47e0-9556-f08da98b0258"
+    },
+    {
+      "artist": "Stone Temple Pilots",
+      "track": "Interstate Love Song",
+      "mbid": "d0492d6f-1b67-41b3-b146-7368469c6360"
+    },
+    {
+      "artist": "Stone Temple Pilots",
+      "track": "Plush",
+      "mbid": "d75cb140-b149-45b2-9f99-d874d79fc7f8"
+    },
+    {
+      "artist": "Blind Melon",
+      "track": "No Rain",
+      "mbid": "e901cbeb-61af-4a78-a855-a23ebac6a41a"
+    },
+    {
+      "artist": "Marvin Gaye",
+      "track": "Ain't No Mountain High Enough",
+      "mbid": "d5e822ff-8443-4035-852a-f94d2ff49480"
+    },
+    {
+      "artist": "Marvin Gaye",
+      "track": "Mercy Mercy Me (The Ecology)",
+      "mbid": "3435f8a3-c934-496a-8191-ad0b667afaa4"
+    },
+    {
+      "artist": "Marvin Gaye",
+      "track": "Inner City Blues (Make Me Wanna Holler)",
+      "mbid": "ff8d8140-36f1-44fc-979d-0eb81e724b16"
+    },
+    {
+      "artist": "Marvin Gaye",
+      "track": "Ain't Nothing Like the Real Thing",
+      "mbid": "0971de97-ee1e-45d9-afe4-cc3e5dc56cb7"
+    },
+    {
+      "artist": "Van Morrison",
+      "track": "Moondance",
+      "mbid": "183eed94-ddd8-4f41-b748-273b16bbe024"
+    },
+    {
+      "artist": "America",
+      "track": "A Horse with No Name",
+      "mbid": "90141c46-0f99-4435-a90a-af666d6599b7"
+    },
+    {
+      "artist": "America",
+      "track": "Tin Man",
+      "mbid": "d4300948-f1f9-40ac-a2b7-255913528677"
+    },
+    {
+      "artist": "Nirvana",
+      "track": "Pennyroyal Tea",
+      "mbid": "a9acd2ed-9dbd-4f13-a852-a3321a3ee586"
+    },
+    {
+      "artist": "Ben Harper",
+      "track": "Another Lonely Day",
+      "mbid": "6bf8dd88-a0fa-4d19-9bc5-ee0b765e22c1"
+    },
+    {
+      "artist": "Donavon Frankenreiter",
+      "track": "It Don't Matter",
+      "mbid": "0352d66b-60b7-4c40-a490-811c6f66e51f"
+    },
+    {
+      "artist": "Ben E. King",
+      "track": "Stand by Me",
+      "mbid": "c9243f8f-0943-4726-bce0-7f1b573a4d08"
+    },
+    {
+      "artist": "Bush",
+      "track": "Glycerine",
+      "mbid": "b31b11c3-3b37-45ab-aa61-a8370d36766e"
+    },
+    {
+      "artist": "Radiohead",
+      "track": "Fake Plastic Trees",
+      "mbid": "1e73e7a6-7378-46e5-97a7-2c299c656a29"
+    },
+    {
+      "artist": "Dr. John",
+      "track": "Such a Night",
+      "mbid": "c415c73f-5710-412c-b8b7-24471406833b"
+    },
+    {
+      "artist": "Elliott Smith",
+      "track": "Everything Means Nothing to Me",
+      "mbid": "f2c6dd8a-ade1-4d08-9fcb-e10c0d354b4d"
+    },
+    {
+      "artist": "Tom Waits",
+      "track": "I Wish I Was in New Orleans",
+      "mbid": "055716bb-a59a-4d56-b2ca-73def5b14c42"
+    },
+    {
+      "artist": "Tom Waits",
+      "track": "Anywhere I Lay My Head",
+      "mbid": "3e452fa5-2841-4dde-a4f1-461f3e7dd903"
+    },
+    {
+      "artist": "Pearl Jam",
+      "track": "Daughter",
+      "mbid": "9619181a-f141-43a8-a841-e3ea25b9fd4b"
+    },
+    {
+      "artist": "Red Hot Chili Peppers",
+      "track": "Under the Bridge",
+      "mbid": "10d1062a-7275-458f-ad0d-906eeaa22c57"
+    },
+    {
+      "artist": "Prince",
+      "track": "Purple Rain",
+      "mbid": "5fca01b3-c468-46ae-ab32-0dfdcc888d3e"
+    },
+    {
+      "artist": "Massive Attack",
+      "track": "Protection",
+      "mbid": "9e599661-19a1-4941-958b-5d66e0da5c79"
+    },
+    {
+      "artist": "Pink Floyd",
+      "track": "Wish You Were Here",
+      "mbid": "feecff58-8ee2-4a7f-ac23-dc8ce7925286"
+    },
+    {
+      "artist": "Donny Hathaway",
+      "track": "A Song for You",
+      "mbid": "333d90a8-96fb-4120-8bce-3b95828b4595"
+    },
+    {
+      "artist": "Elton John",
+      "track": "Goodbye Yellow Brick Road",
+      "mbid": "e492bc5b-469e-497b-903d-64a9713deee0"
+    },
+    {
+      "artist": "U2",
+      "track": "All I Want Is You",
+      "mbid": "a70a40ef-8606-4f75-840a-e2409777cc65"
     }
   ]
 }

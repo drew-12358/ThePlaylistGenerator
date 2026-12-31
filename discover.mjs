@@ -1044,6 +1044,7 @@ async function findSeeds(accessToken, tracklists, lastfmData, feedback, bucketIn
           artist: s.artist,
           track: s.track,
           source: "favourite",
+          mbid: s.mbid || null,
           playCount: playCountLookup.get(key) || 0,
         });
         added++;
