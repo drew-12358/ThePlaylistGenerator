@@ -215,30 +215,20 @@ async function spotifyGet(endpoint, accessToken, params = {}) {
 
 async function fetchAlbumTracks(album, accessToken) {
   // Search for the album
-  const query = `album:${album.album} artist:${album.artist}`;
-  const results = await spotifyGet("/search", accessToken, {
-    q: query,
-    type: "album",
-    limit: 5,
-  });
-
-  const albums = results.albums?.items || [];
-  if (albums.length === 0) {
-    // Try broader search
-    const broad = await spotifyGet("/search", accessToken, {
-      q: `${album.artist} ${album.album}`,
-      type: "album",
-      limit: 5,
-    });
-    albums.push(...(broad.albums?.items || []));
+  // Accept only an album by this artist whose title starts with the wanted
+  // title: "Metallica" by Metallica, not the Metallica Blacklist covers album.
+  // No match means not found, rather than a wrong album.
+  const norm = (x) => String(x).toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]/g, "");
+  const wantArtist = norm(album.artist), wantAlbum = norm(album.album);
+  const fits = (a) => norm(a.name).startsWith(wantAlbum) &&
+    a.artists.some((ar) => { const n = norm(ar.name); return n && (n.includes(wantArtist) || wantArtist.includes(n)); });
+  let match = null;
+  for (const q of [`album:${album.album} artist:${album.artist}`, `${album.artist} ${album.album}`]) {
+    const results = await spotifyGet("/search", accessToken, { q, type: "album", limit: 10 });
+    match = (results.albums?.items || []).find(fits);
+    if (match) break;
   }
-
-  if (albums.length === 0) return null;
-
-  // Find best match — prefer exact artist name match
-  const match = albums.find((a) =>
-    a.artists.some((ar) => ar.name.toLowerCase() === album.artist.toLowerCase())
-  ) || albums[0];
+  if (!match) return null;
 
   // Get full tracklist
   const trackData = await spotifyGet(`/albums/${match.id}/tracks`, accessToken, { limit: 50 });
@@ -316,6 +306,15 @@ async function main() {
     if (existing?.albums) {
       tracklists = existing.albums;
       log(`Loaded ${Object.keys(tracklists).length} cached tracklists`);
+      // Drop cached albums matched before the artist-and-title rule, such as
+      // the Metallica Blacklist saved as "Metallica", so they are fetched again.
+      const norm = (x) => String(x || "").toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]/g, "");
+      for (const [k, a] of Object.entries(tracklists)) {
+        const artist = norm(a.spotifyArtist), want = norm(a.source?.artist);
+        if (!a.source || (norm(a.spotifyName).startsWith(norm(a.source.album)) && artist && (artist.includes(want) || want.includes(artist)))) continue;
+        log(`Refetching ${k}: cached copy was ${a.spotifyArtist} — ${a.spotifyName}`);
+        delete tracklists[k];
+      }
     }
   }
 
