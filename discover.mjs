@@ -328,7 +328,7 @@ function fuzzyKey(artist, track) {
   // Normalise the title alone. Doing it on "artist - track" let the separator
   // itself be treated as a variant marker, so any title starting with one of
   // these words ("Live and Let Die") collapsed to just the artist.
-  const t = String(track).toLowerCase()
+  const t = String(track).toLowerCase().replace(/[’‘]/g, "'")
     // "Them Bones - 2022 Remaster"
     .replace(new RegExp(`\\s*[-–—]\\s*[^-–—]*(${VARIANT_WORDS}|\\d{4}).*$`, "i"), "")
     // "Them Bones (2022 Remaster)", "Award Tour (feat. Trugoy The Dove)" —
@@ -1899,7 +1899,8 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
 
   const stillExcluded = (artist, name) => {
     const k = fuzzyKey(artist, name);
-    if (excludeKeys.has(k)) { excludedAfterResolve++; return true; }
+    // Seeds too: a seed can come back under a slightly different title upstream.
+    if (excludeKeys.has(k) || seedTrackKeys.has(k)) { excludedAfterResolve++; return true; }
     return false;
   };
 
