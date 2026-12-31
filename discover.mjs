@@ -129,7 +129,7 @@ const MODE_CONFIG = {
     albumFallback: true,
     decadeTargets: { "70s": 0.05, "80s": 0.15, "90s": 0.15, "00s": 0.15, "10s": 0.20, "20s": 0.30 },
     description: "Fresh discoveries, curated by AI.",
-    tagline: "a diverse music collection, not a genre playlist",
+    tagline: "chill: laid-back, mellow listening across many genres and decades. Cut high-energy, aggressive or party tracks even when they are not metal (e.g. Insane in the Brain, Jump Around, You Oughta Know)",
   },
   hard: {
     playlistName: "Discovery Heavy",
