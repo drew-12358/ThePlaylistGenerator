@@ -9,6 +9,8 @@ The key insight: your Spotify listening history seeds Last.fm's similarity engin
 
 > **2026-12 data source change:** Last.fm's API became Pro-only. Similar artists, artist radio (replaces `track.getSimilar`) and top tracks now come from Deezer; genre tags from MusicBrainz; listen history from ListenBrainz (`fetch-scrobbles.mjs`, env `LISTENBRAINZ_USER`); play counts are computed from `scrobbles.json`. Mentions of Last.fm below describe the old design.
 >
+> **2027-01 your labels:** each album in `my-albums.json` has `"playlist": "chill" | "heavy" | "none"`, and `"songs"` overrides single tracks (for mixed albums like Sublime or Blood Sugar Sex Magik). Labels decide Chill vs Heavy for album seeds, recent-play seeds and candidates (by song, then by artist when all its labelled albums agree); "none" seeds neither. The genre-tag rule below only covers songs and artists without a label.
+>
 > **2027-01 heavy widened:** grunge, punk (not post-punk), hard rock, stoner rock and rap rock tags count as heavy, plus party-rap artists named in `PARTY_RAP_ARTISTS` (MusicBrainz has no party-rap tag). These artists seed and fill Heavy, not Chill. Chill #2 keeps the old metal-only rule because its seeds include grunge ballads.
 >
 > **2027-01 no LLM picking:** Claude no longer picks or orders tracks, and the engine makes no Claude calls. Each run gathers about 12 candidates (Heavy 15, since its genre filter cuts some) plus ~3 from the new & acclaimed lane; whatever survives the filters and Spotify lookup becomes the playlist, capped at 15, ordered by `antiCluster`. Sections below about Claude curation, decade targets in the prompt and vibe labels describe the old design.

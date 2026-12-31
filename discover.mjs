@@ -719,9 +719,38 @@ const HEAVY_TAG_PATTERN = /metal|metalcore|hardcore|drum and bass|industrial|gri
 const ENERGETIC_TAG_PATTERN = /grunge|(?<!post-)punk|hard rock|stoner rock|rap rock|rapcore|party rap/;
 const PARTY_RAP_ARTISTS = new Set(["house of pain", "cypress hill", "beastie boys", "ol' dirty bastard"]);
 
-function isHeavyTagged(tags, blocklist, artist) {
+// Your labels in my-albums.json ("playlist", plus "songs" for single tracks)
+// decide Chill or Heavy. The genre-tag rule only covers what you haven't labelled.
+const trackLabels = new Map(); // fuzzyKey(artist, track) → chill | heavy | none
+const artistLabels = new Map(); // artist → label, when all its labelled albums agree
+
+async function loadLabels(tracklists) {
+  const projectDir = new URL(".", import.meta.url).pathname;
+  const albums = (await loadJson(join(projectDir, MODE.albumsFile)))?.albums || [];
+  const byArtist = new Map();
+  for (const a of albums) {
+    if (!a.playlist) continue;
+    const songs = new Map(Object.entries(a.songs || {}).map(([name, label]) => [fuzzyKey("", name), label]));
+    for (const t of tracklists[`${a.artist} - ${a.album}`.toLowerCase()]?.tracks || []) {
+      trackLabels.set(fuzzyKey(t.artist, t.name), songs.get(fuzzyKey("", t.name)) || a.playlist);
+    }
+    for (const name of [a.artist.toLowerCase()]) byArtist.set(name, [...(byArtist.get(name) || []), a.playlist]);
+  }
+  for (const [artist, labels] of byArtist) if (labels.every((l) => l === labels[0])) artistLabels.set(artist, labels[0]);
+  log(`Your labels: ${trackLabels.size} songs, ${artistLabels.size} artists`);
+}
+
+function labelFor(artist, track) {
+  return (track && trackLabels.get(fuzzyKey(artist, track))) || artistLabels.get(artist.toLowerCase()) || null;
+}
+
+// Returns true (heavy), false (chill), or null for a song labelled "none",
+// which belongs in neither.
+function isHeavyTagged(tags, blocklist, artist, track) {
   if (!blocklist) return false;
   const energetic = mode !== "sing";
+  const label = energetic && artist ? labelFor(artist, track) : null;
+  if (label) return label === "none" ? null : label === "heavy";
   if (energetic && artist && PARTY_RAP_ARTISTS.has(artist.toLowerCase())) return true;
   const isHeavyTag = (name) => blocklist.has(name) || DECISIVE_HARD_TAGS.has(name) || HEAVY_TAG_PATTERN.test(name) ||
     (energetic && ENERGETIC_TAG_PATTERN.test(name));
@@ -998,7 +1027,7 @@ async function findSeeds(accessToken, tracklists, lastfmData, feedback, bucketIn
     // An artist whose tag lookup failed this run can't be placed in Chill or
     // Heavy, so it sits out rather than risk Meshuggah landing in Chill.
     favourites = favourites.filter(([, e]) => artistTagCache.has(e.artist.toLowerCase()) &&
-      isHeavyTagged(artistTagCache.get(e.artist.toLowerCase()), HARD_TAGS, e.artist) === (mode === "hard"));
+      isHeavyTagged(artistTagCache.get(e.artist.toLowerCase()), HARD_TAGS, e.artist, e.track) === (mode === "hard"));
     // A random 40 each run keeps consecutive playlists from sharing seeds.
     // ponytail: uniform sample; weight by play count if the mix feels random.
     for (let i = favourites.length - 1; i > 0; i--) {
@@ -1107,7 +1136,7 @@ async function findSeeds(accessToken, tracklists, lastfmData, feedback, bucketIn
     await prefillTagsFromListenBrainz([...oneTrackPerArtist.values()]);
     await fetchArtistTagsBatch([...new Set(albumPool.map((t) => t.artist))]);
     const fits = (t) => artistTagCache.has(t.artist.toLowerCase()) &&
-      isHeavyTagged(artistTagCache.get(t.artist.toLowerCase()), HARD_TAGS, t.artist) === (mode === "hard");
+      isHeavyTagged(artistTagCache.get(t.artist.toLowerCase()), HARD_TAGS, t.artist, t.track) === (mode === "hard");
     const fitting = albumPool.filter(fits);
     log(`Albums that fit ${mode}: ${new Set(fitting.map((t) => t.album)).size} of ${new Set(albumPool.map((t) => t.album)).size}`);
 
@@ -1165,7 +1194,7 @@ async function findSeeds(accessToken, tracklists, lastfmData, feedback, bucketIn
     const blocked = [];
     const kept = seeds.filter((s) => {
       const tags = artistTagCache.get(s.artist.toLowerCase()) || [];
-      if (isHeavyTagged(tags, MODE.seedGenreBlocklist, s.artist)) {
+      if (isHeavyTagged(tags, MODE.seedGenreBlocklist, s.artist, s.track) !== false) {
         blocked.push(s.artist);
         return false;
       }
@@ -1185,7 +1214,7 @@ async function findSeeds(accessToken, tracklists, lastfmData, feedback, bucketIn
   // throws away later.
   if (mode === "hard") {
     await fetchArtistTagsBatch([...new Set(seeds.map((s) => s.artist))]);
-    const kept = seeds.filter((s) => isHeavyTagged(artistTagCache.get(s.artist.toLowerCase()) || [], HARD_TAGS, s.artist));
+    const kept = seeds.filter((s) => isHeavyTagged(artistTagCache.get(s.artist.toLowerCase()) || [], HARD_TAGS, s.artist, s.track));
     if (kept.length < seeds.length) log(`Dropped ${seeds.length - kept.length} non-heavy seeds from hard`);
     seeds.length = 0;
     seeds.push(...kept);
@@ -1880,7 +1909,7 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
     // Artists whose tags couldn't be fetched stay in: they came from heavy
     // seeds, and MusicBrainz throttling shouldn't empty the playlist.
     const unknown = (c) => !artistTagCache.has(c.artist.toLowerCase());
-    const filtered = candidates.filter((c) => unknown(c) || isHeavyTagged(c.genres || [], MODE.genreAllowlist, c.artist));
+    const filtered = candidates.filter((c) => (unknown(c) && !labelFor(c.artist, c.track)) || isHeavyTagged(c.genres || [], MODE.genreAllowlist, c.artist, c.track));
     const cut = before - filtered.length;
     log(`Genre filter [${mode}]: kept ${filtered.length}/${before} candidates (cut ${cut} that didn't match hard tags, ${candidates.filter(unknown).length} untagged kept)`);
     candidates.length = 0;
@@ -1897,7 +1926,7 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
     const before = candidates.length;
     const dropped = [];
     const kept = candidates.filter((c) => {
-      if (isHeavyTagged(c.genres || [], MODE.seedGenreBlocklist, c.artist)) {
+      if (isHeavyTagged(c.genres || [], MODE.seedGenreBlocklist, c.artist, c.track) !== false) {
         dropped.push(c.artist);
         return false;
       }
@@ -2907,6 +2936,7 @@ async function main() {
     // 1. Find seeds: recent listening that matches your album collection
     const tracklists = await loadTracklists();
     albumTracklists = tracklists;
+    await loadLabels(tracklists);
     try {
       const all = JSON.parse(await readFile(join(homedir(), ".spotify-discover", "tracklists.json"), "utf8")).albums || {};
       acclaimedTracklists = Object.fromEntries(Object.entries(all).filter(([, a]) => a.source?.origin === "acclaimed" && a.tracks?.length));
