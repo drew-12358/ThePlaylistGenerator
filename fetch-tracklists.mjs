@@ -225,7 +225,9 @@ async function fetchAlbumTracks(album, accessToken) {
   let match = null;
   for (const q of [`album:${album.album} artist:${album.artist}`, `${album.artist} ${album.album}`]) {
     const results = await spotifyGet("/search", accessToken, { q, type: "album", limit: 10 });
-    match = (results.albums?.items || []).find(fits);
+    // Shortest fitting title wins: "Doolittle" over "Doolittle 25: B-Sides...",
+    // "Use Your Illusion I" over "Use Your Illusion II".
+    match = (results.albums?.items || []).filter(fits).sort((x, y) => norm(x.name).length - norm(y.name).length)[0];
     if (match) break;
   }
   if (!match) return null;
@@ -241,6 +243,7 @@ async function fetchAlbumTracks(album, accessToken) {
   }));
 
   return {
+    matchRule: 2,
     spotifyId: match.id,
     spotifyName: match.name,
     spotifyArtist: match.artists?.[0]?.name,
@@ -306,15 +309,17 @@ async function main() {
     if (existing?.albums) {
       tracklists = existing.albums;
       log(`Loaded ${Object.keys(tracklists).length} cached tracklists`);
-      // Drop cached albums matched before the artist-and-title rule, such as
-      // the Metallica Blacklist saved as "Metallica", so they are fetched again.
+      // Drop cached albums matched under an older rule (the Metallica Blacklist
+      // saved as "Metallica", the Doolittle B-sides as "Doolittle") to fetch again.
       const norm = (x) => String(x || "").toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]/g, "");
+      let refetch = 0;
       for (const [k, a] of Object.entries(tracklists)) {
         const artist = norm(a.spotifyArtist), want = norm(a.source?.artist);
-        if (!a.source || (norm(a.spotifyName).startsWith(norm(a.source.album)) && artist && (artist.includes(want) || want.includes(artist)))) continue;
-        log(`Refetching ${k}: cached copy was ${a.spotifyArtist} — ${a.spotifyName}`);
+        if (!a.source || (a.matchRule >= 2 && norm(a.spotifyName).startsWith(norm(a.source.album)) && artist && (artist.includes(want) || want.includes(artist)))) continue;
         delete tracklists[k];
+        refetch++;
       }
+      if (refetch) log(`Refetching ${refetch} albums matched under an older rule`);
     }
   }
 
