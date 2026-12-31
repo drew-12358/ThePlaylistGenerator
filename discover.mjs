@@ -127,7 +127,7 @@ const MODE_CONFIG = {
     // When ListenBrainz has nothing for a seed, fill from random tracks on your
     // own albums instead of Deezer's artist-level guesses.
     albumFallback: true,
-    decadeTargets: { "70s": 0.08, "80s": 0.20, "90s": 0.20, "00s": 0.20, "10s": 0.20, "20s": 0.12 },
+    decadeTargets: { "70s": 0.05, "80s": 0.15, "90s": 0.15, "00s": 0.15, "10s": 0.20, "20s": 0.30 },
     description: "Fresh discoveries, curated by AI.",
     tagline: "a diverse music collection, not a genre playlist",
   },
@@ -138,7 +138,7 @@ const MODE_CONFIG = {
     // Hard mode leans entirely on artist discovery — the genre allowlist needs a
     // deep pool to filter against, and this is what already made it work.
     artistDiscoveryBudget: 0.5,
-    decadeTargets: { "70s": 0, "80s": 0.05, "90s": 0.25, "00s": 0.25, "10s": 0.25, "20s": 0.20 },
+    decadeTargets: { "70s": 0, "80s": 0.05, "90s": 0.20, "00s": 0.20, "10s": 0.25, "20s": 0.30 },
     description: "Heavy cuts — DnB, metal, industrial, hardcore.",
     tagline: "heavy music only — DnB, metal, industrial, hardcore. Reject anything that doesn't hit hard",
   },
@@ -690,6 +690,7 @@ async function saveSongRangeCache() {
 const LB_SIMILAR_ALGORITHM = "session_based_days_9000_session_300_contribution_5_threshold_15_limit_50_skip_30";
 const similaritySource = { listenbrainz: 0, deezer: 0 };
 let albumTracklists = null; // set in main; read by the album fallback
+let acclaimedTracklists = {}; // 2020s critics' top albums, set in main; read by the new & acclaimed lane
 async function similarTracksFor(artistName, recordingMbid = null) {
   if (recordingMbid) {
     const rows = await getJson(`https://labs.api.listenbrainz.org/similar-recordings/json?recording_mbids=${recordingMbid}&algorithm=${LB_SIMILAR_ALGORITHM}`);
@@ -1706,6 +1707,46 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
     log(`  Album fallback: ${added} random tracks from your albums`);
   }
 
+  // New & acclaimed lane: 2020s albums from the critics' lists, ranked by how
+  // many genre tags their artist shares with your seeds and albums.
+  const acclaimedAlbums = MODE.seedFileOnly ? [] : Object.values(acclaimedTracklists);
+  if (acclaimedAlbums.length) {
+    await prefillTagsFromListenBrainz(acclaimedAlbums.map((a) => a.tracks.find((t) => t.mbid)).filter(Boolean));
+    await fetchArtistTagsBatch([...new Set(acclaimedAlbums.map((a) => a.spotifyArtist))]);
+    const tagsOf = (artist) => (artistTagCache.get(artist.toLowerCase()) || []).slice(0, 8);
+    const fits = (artist) => artistTagCache.has(artist.toLowerCase()) &&
+      isHeavyTagged(artistTagCache.get(artist.toLowerCase()), HARD_TAGS, artist) === (mode === "hard");
+    const weight = new Map();
+    const tasteArtists = new Set([...seeds.map((s) => s.artist), ...Object.values(albumTracklists || {}).map((a) => a.spotifyArtist)]);
+    for (const a of tasteArtists) if (fits(a)) for (const t of tagsOf(a)) weight.set(t, (weight.get(t) || 0) + 1);
+    // ponytail: shared-tag count favours common tags like "rock"; weight by rarity if picks feel generic
+    const ranked = acclaimedAlbums.filter((a) => fits(a.spotifyArtist))
+      .map((a) => ({ a, score: tagsOf(a.spotifyArtist).reduce((sum, t) => sum + (weight.get(t) || 0), 0) }))
+      .filter((x) => x.score > 0).sort((x, y) => y.score - x.score).slice(0, 15);
+    for (let i = ranked.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [ranked[i], ranked[j]] = [ranked[j], ranked[i]];
+    }
+    let added = 0;
+    for (const { a } of ranked) {
+      if (added >= Math.ceil(targetCount * 0.6)) break;
+      const tracks = [...a.tracks].sort(() => Math.random() - 0.5);
+      for (const t of tracks) {
+        const key = `${t.artist} - ${t.name}`.toLowerCase();
+        const k = fuzzyKey(t.artist, t.name);
+        const alias = resolveArtistAlias(t.artist.toLowerCase());
+        if (seedTrackKeys.has(k) || excludeKeys.has(k) || seenTracks.has(key) || recentlyPlayed.has(key)) continue;
+        if ((seenArtists.get(alias) || 0) >= MAX_PER_ARTIST) break;
+        seenTracks.add(key);
+        seenArtists.set(alias, (seenArtists.get(alias) || 0) + 1);
+        candidates.push({ artist: t.artist, track: t.name, similarTo: `new & acclaimed: ${a.spotifyName} (#${a.source.rank} of ${a.source.year})`, matchScore: 0, seedSource: "acclaimed" });
+        added++;
+        break;
+      }
+    }
+    log(`  New & acclaimed: ${added} tracks from ${ranked.length} matching 2020s albums (of ${acclaimedAlbums.length})`);
+  }
+
   // Second pass: if we still need more, use the best candidates as secondary seeds
   if (candidates.length < targetCount) {
     const secondarySeeds = candidates
@@ -2651,7 +2692,7 @@ async function curatePlaylist(resolvedTracks, claudeApiKey, targetCount, runHist
   const trackList = resolvedTracks.map((t, i) => {
     const matchPct = t.matchScore != null ? `${(t.matchScore * 100).toFixed(0)}%` : "?";
     const genres = t.genres?.length > 0 ? ` | genre: ${t.genres.join(", ")}` : "";
-    const vibe = RECENT_SOURCES.has(t.seedSource) ? "recent" : "library";
+    const vibe = t.seedSource === "acclaimed" ? "new-acclaimed" : RECENT_SOURCES.has(t.seedSource) ? "recent" : "library";
     const pop = t.popularity != null ? ` | popularity: ${t.popularity}` : "";
     const range = MODE.vocalRange ? ` | vocal range: ${t.vocalRange ? `${t.vocalRange.low}-${t.vocalRange.high}` : "unknown"}` : "";
     return `${i + 1}. ${t.artist} — ${t.name} | album: ${t.album || "?"} (${t.year || "?"}) | match: ${matchPct} | seed: ${t.similarTo || t.seedInfo || "?"} | vibe: ${vibe}${pop}${range}${genres}`;
@@ -2683,6 +2724,7 @@ WHAT TO CUT:
 - If an artist appears 3+ times, cut down to the best 2
 - If multiple tracks share the same seed source, keep the strongest 1-2 and cut the rest
 - Between two tracks that serve the same mood/energy/genre role, cut the weaker one
+- NEW & ACCLAIMED: Keep ${Math.round(targetCount * 0.3)} tracks marked "vibe: new-acclaimed" (if that many exist). They come from critics' top albums of the 2020s, matched to the user's genres; their 0% match score is expected, and the vibe and novelty rules below don't apply to them. They count toward the 20s decade target
 - VIBE PRIORITY: When choosing between two tracks of similar quality, prefer candidates marked "vibe: recent" — these trace back to the user's current listening and capture their current mood. Aim for ~60% of the final playlist to come from recent-listening seeds
 - NOVELTY PRIORITY: This is a DISCOVERY playlist — the user wants to find tracks they've NEVER heard before. Tracks with Spotify popularity > 70 are likely already known to the user. Strongly prefer tracks with popularity 20-60 — these are quality tracks the user hasn't encountered. Only keep high-popularity tracks (>70) if they're genuinely from an obscure or unexpected artist. When in doubt, cut the familiar-sounding track and keep the surprising one
 
@@ -2995,6 +3037,10 @@ async function main() {
     // 1. Find seeds: recent listening that matches your album collection
     const tracklists = await loadTracklists();
     albumTracklists = tracklists;
+    try {
+      const all = JSON.parse(await readFile(join(homedir(), ".spotify-discover", "tracklists.json"), "utf8")).albums || {};
+      acclaimedTracklists = Object.fromEntries(Object.entries(all).filter(([, a]) => a.source?.origin === "acclaimed" && a.tracks?.length));
+    } catch {}
     if (Object.keys(tracklists).length === 0) {
       console.error(`\nNo tracklist data found for mode '${mode}'. Check ${MODE.albumsFile} and run 'node fetch-tracklists.mjs'.`);
       process.exit(1);
