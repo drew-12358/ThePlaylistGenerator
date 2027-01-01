@@ -68,6 +68,17 @@ function log(msg) {
 
 const MAX_REFETCH = 20;
 
+// Album title without "(Remastered 2021)", "(Deluxe Edition)" and the like.
+const title = (x) => String(x || "").replace(/[([][^)\]]*(remaster|edition|deluxe|expanded|version|anniversary)[^)\]]*[)\]]|\s-\s.*remaster.*$/gi, "").toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]/g, "");
+const OTHER_VERSION = /\b(live|remix(ed|es)?|mix|commentary|ep|instrumental|karaoke|tribute|demos)\b/i;
+
+// The album asked for, out of those Spotify returned: exact title first, then
+// anything but a live/remix/commentary version, then the shortest title.
+export function pickAlbum(items, want) {
+  const score = (a) => (title(a.name) === title(want) ? 0 : 1000) + (OTHER_VERSION.test(a.name) && !OTHER_VERSION.test(want) ? 500 : 0) + a.name.length;
+  return [...items].sort((x, y) => score(x) - score(y))[0];
+}
+
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
@@ -230,10 +241,8 @@ async function fetchAlbumTracks(album, accessToken) {
   let match = null;
   for (const q of [`album:${album.album} artist:${album.artist}`, `${album.artist} ${album.album}`]) {
     const results = await spotifyGet("/search", accessToken, { q, type: "album", limit: 10 });
-    // Shortest fitting title wins: "Doolittle" over "Doolittle 25: B-Sides...",
-    // "Use Your Illusion I" over "Use Your Illusion II".
-    match = (results.albums?.items || []).filter(fits).sort((x, y) => norm(x.name).length - norm(y.name).length)[0];
-    if (match) break;
+    match = pickAlbum([...(match ? [match] : []), ...(results.albums?.items || []).filter(fits)], album.album);
+    if (match && title(match.name) === title(album.album)) break;
   }
   if (!match) return null;
 
@@ -248,7 +257,7 @@ async function fetchAlbumTracks(album, accessToken) {
   }));
 
   return {
-    matchRule: 2,
+    matchRule: 3,
     spotifyId: match.id,
     spotifyName: match.name,
     spotifyArtist: match.artists?.[0]?.name,
@@ -315,16 +324,17 @@ async function main() {
     if (existing?.albums) {
       tracklists = existing.albums;
       log(`Loaded ${Object.keys(tracklists).length} cached tracklists`);
-      // Refetch cached albums matched under an older rule (the Metallica Blacklist
+      // Refetch cached albums whose title or artist isn't the one asked for (the Metallica Blacklist
       // saved as "Metallica", the Doolittle B-sides as "Doolittle"), a few per run:
       // all ~245 at once gets the app blocked. The old entry stays until replaced.
       const norm = (x) => String(x || "").toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]/g, "");
       for (const [k, a] of Object.entries(tracklists)) {
         const artist = norm(a.spotifyArtist), want = norm(a.source?.artist);
-        if (!a.source || (a.matchRule >= 2 && norm(a.spotifyName).startsWith(norm(a.source.album)) && artist && (artist.includes(want) || want.includes(artist)))) continue;
+        const sameArtist = artist && (artist.includes(want) || want.includes(artist));
+        if (!a.source || (sameArtist && (a.matchRule >= 3 || title(a.spotifyName) === title(a.source.album)))) continue;
         stale.add(k);
       }
-      if (stale.size) log(`${stale.size} albums matched under an older rule; refetching up to ${MAX_REFETCH} this run`);
+      if (stale.size) log(`${stale.size} cached albums don't match their title; refetching up to ${MAX_REFETCH} this run`);
     }
   }
 
