@@ -717,6 +717,9 @@ const HEAVY_TAG_PATTERN = /metal|metalcore|hardcore|drum and bass|industrial|gri
 // Not for Chill #2, whose seeds include grunge ballads. Party rap has no tag
 // of its own on MusicBrainz, so those artists are named here.
 const ENERGETIC_TAG_PATTERN = /grunge|(?<!post-)punk|hard rock|stoner rock|rap rock|rapcore|party rap/;
+// Never in any playlist, whatever the similarity data says. Single songs go in
+// feedback.json (Chill) or feedback-hard.json (Heavy) instead.
+const BLOCKED_ARTISTS = new Set(["flo rida"]);
 const PARTY_RAP_ARTISTS = new Set(["house of pain", "cypress hill", "beastie boys", "ol' dirty bastard"]);
 
 // Your labels in my-albums.json ("playlist", plus "songs" for single tracks)
@@ -1984,6 +1987,7 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
   };
 
   for (const c of candidates) {
+    if (BLOCKED_ARTISTS.has(c.artist.toLowerCase())) { log(`  Blocked artist: ${c.artist} — ${c.track}`); continue; }
     // Spotify recs candidates already have a URI — skip search
     if (c.spotifyUri) {
       if (resolvedUris.has(c.spotifyUri)) continue;
