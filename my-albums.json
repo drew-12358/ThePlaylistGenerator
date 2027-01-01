@@ -111,6 +111,8 @@
     {"artist": "Cat Stevens", "album": "Tea for the Tillerman", "year": 1970, "playlist": "chill"},
     {"artist": "Nas", "album": "Illmatic", "year": 1994, "playlist": "chill"},
     {"artist": "Blur", "album": "Blur", "year": 1997, "playlist": "chill", "songs": {"Song 2": "heavy", "Chinese Bombs": "heavy"}},
-    {"artist": "Devin Townsend Project", "album": "Addicted", "year": 2009, "playlist": "heavy"}
+    {"artist": "Devin Townsend Project", "album": "Addicted", "year": 2009, "playlist": "heavy"},
+    {"artist": "Sugar Ray", "album": "Floored", "year": 1997, "playlist": "heavy", "songs": {"Fly": "chill", "Fly (feat. Super Cat)": "chill"}},
+    {"artist": "Sugar Ray", "album": "14:59", "year": 1999, "playlist": "chill", "songs": {"New Direction": "heavy", "Aim for Me": "heavy", "Glory": "heavy"}}
   ]
 }

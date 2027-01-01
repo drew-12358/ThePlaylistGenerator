@@ -46,9 +46,12 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.spotify-discover
-          key: spotify-discover-${{ github.run_id }}
+          key: spotify-discover-v2-${{ github.run_id }}
+          # Runs on 2027-01-01 saved caches with only 25 albums; the second key
+          # is the last complete one, used until a v2 cache exists.
           restore-keys: |
-            spotify-discover-
+            spotify-discover-v2-
+            spotify-discover-53051846611
 
       - name: Write credentials
         env:
@@ -96,7 +99,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/.spotify-discover
-          key: spotify-discover-${{ github.run_id }}
+          key: spotify-discover-v2-${{ github.run_id }}
 
       # Downloadable copy of the skip record, for checking what was detected:
       # gh run download <run-id> -n skips

@@ -66,6 +66,8 @@ function log(msg) {
   console.log(`  ${msg}`);
 }
 
+const MAX_REFETCH = 20;
+
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
@@ -191,6 +193,9 @@ async function spotifyGet(endpoint, accessToken, params = {}) {
 
     if (res.status === 429) {
       const retryAfter = parseInt(res.headers.get("retry-after") || "5");
+      // A long block (2 hours, 2027-01-01) outlasts the CI job. Stop and let the
+      // playlists use the tracklists already cached; the next run carries on.
+      if (retryAfter > 60) throw Object.assign(new Error(`Spotify blocked requests for ${retryAfter}s`), { blocked: true });
       log(`Rate limited, waiting ${retryAfter}s...`);
       await sleep(retryAfter * 1000);
       continue;
@@ -304,22 +309,22 @@ async function main() {
 
   // Load existing tracklists (for resume support)
   let tracklists = {};
+  const stale = new Set();
   if (!forceRefetch) {
     const existing = await loadJson(TRACKLISTS_PATH);
     if (existing?.albums) {
       tracklists = existing.albums;
       log(`Loaded ${Object.keys(tracklists).length} cached tracklists`);
-      // Drop cached albums matched under an older rule (the Metallica Blacklist
-      // saved as "Metallica", the Doolittle B-sides as "Doolittle") to fetch again.
+      // Refetch cached albums matched under an older rule (the Metallica Blacklist
+      // saved as "Metallica", the Doolittle B-sides as "Doolittle"), a few per run:
+      // all ~245 at once gets the app blocked. The old entry stays until replaced.
       const norm = (x) => String(x || "").toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]/g, "");
-      let refetch = 0;
       for (const [k, a] of Object.entries(tracklists)) {
         const artist = norm(a.spotifyArtist), want = norm(a.source?.artist);
         if (!a.source || (a.matchRule >= 2 && norm(a.spotifyName).startsWith(norm(a.source.album)) && artist && (artist.includes(want) || want.includes(artist)))) continue;
-        delete tracklists[k];
-        refetch++;
+        stale.add(k);
       }
-      if (refetch) log(`Refetching ${refetch} albums matched under an older rule`);
+      if (stale.size) log(`${stale.size} albums matched under an older rule; refetching up to ${MAX_REFETCH} this run`);
     }
   }
 
@@ -335,16 +340,18 @@ async function main() {
 
   // Save progress every N albums
   const SAVE_INTERVAL = 25;
+  let refetched = 0;
 
   for (let i = 0; i < allAlbums.length; i++) {
     const album = allAlbums[i];
     const key = `${album.artist} - ${album.album}`.toLowerCase();
 
     // Skip if already cached
-    if (!forceRefetch && tracklists[key]) {
+    if (!forceRefetch && tracklists[key] && !(stale.has(key) && refetched < MAX_REFETCH)) {
       skipped++;
       continue;
     }
+    if (stale.has(key)) refetched++;
 
     try {
       const result = await fetchAlbumTracks(album, accessToken);
@@ -357,11 +364,16 @@ async function main() {
         const trackCount = result.tracks.length;
         console.log(`  [${i + 1}/${allAlbums.length}] ${album.artist} - ${album.album} (${album.year}) — ${trackCount} tracks`);
       } else {
+        delete tracklists[key]; // an old wrong match, if there was one
         failed++;
         failures.push(`${album.artist} - ${album.album} (${album.year})`);
         console.log(`  [${i + 1}/${allAlbums.length}] X ${album.artist} - ${album.album} (${album.year}) — not found`);
       }
     } catch (err) {
+      if (err.blocked) {
+        log(`${err.message}; stopping here, the next run continues`);
+        break;
+      }
       failed++;
       failures.push(`${album.artist} - ${album.album} (${album.year}): ${err.message}`);
       console.log(`  [${i + 1}/${allAlbums.length}] X ${album.artist} - ${album.album} (${album.year}) — ${err.message}`);
