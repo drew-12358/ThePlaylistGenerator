@@ -690,7 +690,6 @@ async function saveSongRangeCache() {
 const LB_SIMILAR_ALGORITHM = "session_based_days_9000_session_300_contribution_5_threshold_15_limit_50_skip_30";
 const similaritySource = { listenbrainz: 0, deezer: 0 };
 let albumTracklists = null; // set in main; read by the album fallback
-let acclaimedTracklists = {}; // 2020s critics' top albums, set in main; read by the new & acclaimed lane
 async function similarTracksFor(artistName, recordingMbid = null) {
   if (recordingMbid) {
     const rows = await getJson(`https://labs.api.listenbrainz.org/similar-recordings/json?recording_mbids=${recordingMbid}&algorithm=${LB_SIMILAR_ALGORITHM}`);
@@ -753,7 +752,9 @@ function labelFor(artist, track) {
 // ponytail: fixed cutoff. 0.5 drops about 1 in 8 heavy songs along with the
 // quiet ones. Energy isn't heaviness: Filter's Take a Picture scores 0.78.
 const MIN_HEAVY_ENERGY = 0.5;
-async function dropLowEnergy(tracks) {
+// Only for acclaimed songs: your own music in Chill runs higher than this.
+const MAX_CHILL_ENERGY = 0.8;
+async function dropWrongEnergy(tracks) {
   const energy = new Map();
   try {
     for (let i = 0; i < tracks.length; i += 40) {
@@ -767,13 +768,74 @@ async function dropLowEnergy(tracks) {
   }
   const kept = tracks.filter((t) => {
     const e = energy.get(t.uri.split(":").pop());
-    if (!(e < MIN_HEAVY_ENERGY) || trackLabels.get(fuzzyKey(t.artist, t.name)) === "heavy") return true;
-    log(`  Too quiet for Heavy: ${t.artist} — ${t.name} (energy ${e.toFixed(2)})`);
+    const wrong = mode === "hard"
+      ? e < MIN_HEAVY_ENERGY && trackLabels.get(fuzzyKey(t.artist, t.name)) !== "heavy"
+      : t.seedSource === "acclaimed" && e > MAX_CHILL_ENERGY;
+    if (!wrong) return true;
+    log(`  Too ${mode === "hard" ? "quiet for Heavy" : "loud for Chill"}: ${t.artist} — ${t.name} (energy ${e.toFixed(2)})`);
     return false;
   });
   log(`Energy check: ${energy.size} of ${tracks.length} songs scored, ${tracks.length - kept.length} dropped`);
   return kept;
 }
+
+// A third of Chill and Heavy. More are offered than kept because the Spotify
+// lookup and the energy checks drop some.
+const ACCLAIMED_KEEP = 5;
+const ACCLAIMED_OFFER = 10;
+
+async function acclaimedCandidates(familiarArtists, excluded) {
+  const { songs } = (await loadJson(join(CONFIG_DIR, "acclaimed-songs.json"))) || {};
+  if (!songs?.length) { log("  Acclaimed songs: no list — run 'node fetch-acclaimed-songs.mjs'"); return []; }
+  const known = new Set([...familiarArtists].map(artistKey));
+  for (const x of (await loadJson(SCROBBLES_PATH))?.scrobbles || []) known.add(artistKey(x.artist));
+  const open = songs.filter((s) => !known.has(artistKey(s.artist)) && !excluded(s.artist, s.track)).sort(() => Math.random() - 0.5);
+  // Songs on several lists get replayed most, so they go first.
+  open.sort((a, b) => (Object.keys(b.on).length > 1) - (Object.keys(a.on).length > 1));
+  await fetchTagsTogether([...new Set(open.map((s) => s.artist))]);
+  const picked = [], artists = new Set();
+  for (const s of open) {
+    if (picked.length >= ACCLAIMED_OFFER) break;
+    const a = s.artist.toLowerCase();
+    if (artists.has(a)) continue;
+    const tags = artistTagCache.get(a);
+    if (!tags?.length) continue;
+    const heavy = isHeavyTagged(tags, HARD_TAGS, s.artist, s.track) || tags.includes("hardcore hip hop");
+    if (heavy !== (mode === "hard")) continue;
+    artists.add(a);
+    picked.push({ artist: s.artist, track: s.track, similarTo: `acclaimed: ${Object.entries(s.on).map(([l, r]) => `${l} #${r}`).join(", ")} (${s.year})`, matchScore: 0, seedSource: "acclaimed" });
+  }
+  log(`  Acclaimed songs: ${picked.length} offered, from ${open.length} by artists you haven't played`);
+  return picked;
+}
+
+// One MusicBrainz search for 20 artists at a time. Several artists can share a
+// name; the one with the most tag votes is the one on the lists.
+async function fetchTagsTogether(names) {
+  const todo = names.filter((n) => !artistTagCache.has(n.toLowerCase()));
+  for (let i = 0; i < todo.length; i += 20) {
+    const batch = todo.slice(i, i + 20);
+    const query = batch.map((n) => `artist:"${n.replace(/["\\]/g, "")}"`).join(" OR ");
+    const data = await musicbrainzGet(`https://musicbrainz.org/ws/2/artist/?query=${encodeURIComponent(query)}&fmt=json&limit=100`);
+    if (!data) continue;
+    // Keeps symbols: "more*" is not the metal band More.
+    const exact = (x) => x.toLowerCase().replace(/^the /, "").replace(/’/g, "'");
+    for (const n of batch) {
+      const votes = (a) => (a.tags || []).reduce((sum, t) => sum + Math.max(0, t.count), 0);
+      const best = (data.artists || []).filter((a) => exact(a.name) === exact(n)).sort((a, b) => votes(b) - votes(a))[0];
+      if (!best?.tags?.length) continue;
+      const raw = best.tags.map((t) => ({ name: t.name.toLowerCase(), count: t.count }));
+      artistTagCache.set(n.toLowerCase(), votedTags(raw));
+      artistTagVotes.set(n.toLowerCase(), raw);
+    }
+  }
+  if (todo.length) {
+    await saveArtistTagCache();
+    log(`  Acclaimed artists: genre tags for ${names.filter((n) => artistTagCache.has(n.toLowerCase())).length} of ${names.length}`);
+  }
+}
+
+const artistKey = (a) => a.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/&/g, "and").replace(/^the /, "").replace(/[^\p{L}\p{N}]/gu, "");
 
 // Returns true (heavy), false (chill), or null for a song labelled "none",
 // which belongs in neither.
@@ -1776,46 +1838,6 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
     log(`  Album fallback: ${added} random tracks from your albums`);
   }
 
-  // New & acclaimed lane: 2020s albums from the critics' lists, ranked by how
-  // many genre tags their artist shares with your seeds and albums.
-  const acclaimedAlbums = MODE.seedFileOnly ? [] : Object.values(acclaimedTracklists);
-  if (acclaimedAlbums.length) {
-    await prefillTagsFromListenBrainz(acclaimedAlbums.map((a) => a.tracks.find((t) => t.mbid)).filter(Boolean));
-    await fetchArtistTagsBatch([...new Set(acclaimedAlbums.map((a) => a.spotifyArtist))]);
-    const tagsOf = (artist) => (artistTagCache.get(artist.toLowerCase()) || []).slice(0, 8);
-    const fits = (artist) => artistTagCache.has(artist.toLowerCase()) &&
-      isHeavyTagged(artistTagCache.get(artist.toLowerCase()), HARD_TAGS, artist) === (mode === "hard");
-    const weight = new Map();
-    const tasteArtists = new Set([...seeds.map((s) => s.artist), ...Object.values(albumTracklists || {}).map((a) => a.spotifyArtist)]);
-    for (const a of tasteArtists) if (fits(a)) for (const t of tagsOf(a)) weight.set(t, (weight.get(t) || 0) + 1);
-    // ponytail: shared-tag count favours common tags like "rock"; weight by rarity if picks feel generic
-    const ranked = acclaimedAlbums.filter((a) => fits(a.spotifyArtist))
-      .map((a) => ({ a, score: tagsOf(a.spotifyArtist).reduce((sum, t) => sum + (weight.get(t) || 0), 0) }))
-      .filter((x) => x.score > 0).sort((x, y) => y.score - x.score).slice(0, 15);
-    for (let i = ranked.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [ranked[i], ranked[j]] = [ranked[j], ranked[i]];
-    }
-    let added = 0;
-    for (const { a } of ranked) {
-      if (added >= Math.ceil(targetCount * 0.25)) break;
-      const tracks = [...a.tracks].sort(() => Math.random() - 0.5);
-      for (const t of tracks) {
-        const key = `${t.artist} - ${t.name}`.toLowerCase();
-        const k = fuzzyKey(t.artist, t.name);
-        const alias = resolveArtistAlias(t.artist.toLowerCase());
-        if (seedTrackKeys.has(k) || excludeKeys.has(k) || seenTracks.has(key) || recentlyPlayed.has(key)) continue;
-        if ((seenArtists.get(alias) || 0) >= MAX_PER_ARTIST) break;
-        seenTracks.add(key);
-        seenArtists.set(alias, (seenArtists.get(alias) || 0) + 1);
-        candidates.push({ artist: t.artist, track: t.name, similarTo: `new & acclaimed: ${a.spotifyName} (#${a.source.rank} of ${a.source.year})`, matchScore: 0, seedSource: "acclaimed" });
-        added++;
-        break;
-      }
-    }
-    log(`  New & acclaimed: ${added} tracks from ${ranked.length} matching 2020s albums (of ${acclaimedAlbums.length})`);
-  }
-
   // Second pass: if we still need more, use the best candidates as secondary seeds
   if (candidates.length < targetCount) {
     const secondarySeeds = candidates
@@ -1922,6 +1944,13 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
     }
   }
 
+  // Acclaimed lane: songs on best-of-the-year lists, by artists never played.
+  // Being on the lists is the whole test; similarity to past plays is not used.
+  if (!MODE.seedFileOnly) candidates.push(...await acclaimedCandidates(familiarArtists, (artist, track) => {
+    const k = fuzzyKey(artist, track);
+    return excludeKeys.has(k) || seedTrackKeys.has(k) || seenTracks.has(`${artist} - ${track}`.toLowerCase()) || seenArtists.has(resolveArtistAlias(artist.toLowerCase()));
+  }));
+
   if (candidates.length === 0) {
     throw new Error("No candidates found. Check your seeds and that Deezer is reachable.");
   }
@@ -1940,7 +1969,7 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
     // Artists whose tags couldn't be fetched stay in: they came from heavy
     // seeds, and MusicBrainz throttling shouldn't empty the playlist.
     const unknown = (c) => !artistTagCache.has(c.artist.toLowerCase());
-    const filtered = candidates.filter((c) => (unknown(c) && !labelFor(c.artist, c.track)) || isHeavyTagged(c.genres || [], MODE.genreAllowlist, c.artist, c.track));
+    const filtered = candidates.filter((c) => c.seedSource === "acclaimed" || (unknown(c) && !labelFor(c.artist, c.track)) || isHeavyTagged(c.genres || [], MODE.genreAllowlist, c.artist, c.track));
     const cut = before - filtered.length;
     log(`Genre filter [${mode}]: kept ${filtered.length}/${before} candidates (cut ${cut} that didn't match hard tags, ${candidates.filter(unknown).length} untagged kept)`);
     candidates.length = 0;
@@ -2083,6 +2112,8 @@ async function findCandidates(seeds, recentlyPlayed, accessToken, targetCount = 
           year: match.album?.release_date ? parseInt(match.album.release_date.slice(0, 4)) : null,
           popularity: match.popularity ?? null,
         };
+        // Never-played artists have to be the right artist, not a cover.
+        if (c.seedSource === "acclaimed" && artistKey(entry.artist) !== artistKey(c.artist)) { notFound++; continue; }
         trackUriCache.set(cacheKey, entry);
         if (stillExcluded(entry.artist, entry.name)) continue;
 
@@ -2969,10 +3000,6 @@ async function main() {
     const tracklists = await loadTracklists();
     albumTracklists = tracklists;
     await loadLabels(tracklists);
-    try {
-      const all = JSON.parse(await readFile(join(homedir(), ".spotify-discover", "tracklists.json"), "utf8")).albums || {};
-      acclaimedTracklists = Object.fromEntries(Object.entries(all).filter(([, a]) => a.source?.origin === "acclaimed" && a.tracks?.length));
-    } catch {}
     if (Object.keys(tracklists).length === 0) {
       console.error(`\nNo tracklist data found for mode '${mode}'. Check ${MODE.albumsFile} and run 'node fetch-tracklists.mjs'.`);
       process.exit(1);
@@ -3053,7 +3080,7 @@ async function main() {
       for (const o of outOfRange.slice(0, 10)) log(`  out of range: ${o}`);
     }
 
-    if (mode === "hard") candidateTracks = await dropLowEnergy(candidateTracks);
+    if (mode !== "sing") candidateTracks = await dropWrongEnergy(candidateTracks);
 
     log(`${candidateTracks.length} candidates survived`);
 
@@ -3061,7 +3088,10 @@ async function main() {
     const runHistory = await loadRunHistory();
 
     // 5. Order so the same artist, album, seed and decade don't sit together
-    const curatedTracks = antiCluster(candidateTracks).slice(0, 15);
+    // Acclaimed songs keep their places; the rest fill up to 15.
+    const acclaimed = candidateTracks.filter((t) => t.seedSource === "acclaimed").slice(0, ACCLAIMED_KEEP);
+    const others = antiCluster(candidateTracks.filter((t) => t.seedSource !== "acclaimed")).slice(0, 15 - acclaimed.length);
+    const curatedTracks = antiCluster([...others, ...acclaimed]);
 
     // 6. Update playlist
     // Every lookup treats a failed API call as "no results", so a dead source

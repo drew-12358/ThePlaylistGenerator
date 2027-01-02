@@ -71,6 +71,11 @@ jobs:
       - name: Ensure tracklists
         run: node fetch-tracklists.mjs
 
+      # A failed list must not stop the playlists, which work without it.
+      - name: Refresh acclaimed songs
+        run: node fetch-acclaimed-songs.mjs
+        continue-on-error: true
+
       - name: Refresh scrobbles
         run: node fetch-scrobbles.mjs
 

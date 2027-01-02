@@ -292,23 +292,6 @@ async function main() {
     log(`Loaded ${myAlbumsData.albums.length} albums from my-albums.json`);
   }
 
-  // New & acclaimed: besteveralbums.com's top 20 albums of each year since 2020.
-  // Discover matches these to your taste and gives them a few slots per playlist.
-  for (let year = 2020; year <= new Date().getFullYear(); year++) {
-    try {
-      const xml = await (await fetch(`https://www.besteveralbums.com/feeds/BestEverAlbumsdotCom_BestAlbumsOf${year}.xml`)).text();
-      for (const [, raw] of xml.matchAll(/<item>\s*<title>(.*?)<\/title>/gs)) {
-        const m = raw.replace(/&amp;/g, "&").replace(/&#039;|&apos;/g, "'").replace(/&quot;/g, '"').match(/^(\d+)\.\s+(.+?)\s+-\s+(.+)$/);
-        if (!m) continue;
-        const a = { artist: m[3].trim(), album: m[2].trim(), year, rank: +m[1] };
-        const key = `${a.artist} - ${a.album}`.toLowerCase();
-        if (!seen.has(key)) { seen.add(key); allAlbums.push({ ...a, source: "acclaimed" }); }
-      }
-    } catch (e) {
-      log(`Acclaimed list for ${year} failed: ${e.message}`);
-    }
-  }
-
   if (allAlbums.length === 0) {
     console.error("No albums found. Add albums to my-albums.json in the project directory.");
     process.exit(1);
