@@ -47,11 +47,10 @@ jobs:
         with:
           path: ~/.spotify-discover
           key: spotify-discover-v2-${{ github.run_id }}
-          # Runs on 2027-01-01 saved caches with only 25 albums; the second key
-          # is the last complete one, used until a v2 cache exists.
+          # Newest v2 cache. Don't list a full cache key here as a fallback: an
+          # exact match wins over the newer caches, so every run starts from it.
           restore-keys: |
             spotify-discover-v2-
-            spotify-discover-53051846611
 
       - name: Write credentials
         env:

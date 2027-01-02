@@ -1,0 +1,40 @@
+# One-off: put back run history lost when each run restored the same old cache.
+name: Merge run history
+on: workflow_dispatch
+concurrency:
+  group: discovery-engine
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.spotify-discover
+          key: spotify-discover-v2-53198254354
+          fail-on-cache-miss: true
+      - run: mv ~/.spotify-discover/run-history.json /tmp/h1.json
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.spotify-discover
+          key: spotify-discover-v2-53198277928
+          fail-on-cache-miss: true
+      - run: mv ~/.spotify-discover/run-history.json /tmp/h2.json
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.spotify-discover
+          key: spotify-discover-v2-53226766926
+          fail-on-cache-miss: true
+      - run: |
+          node -e '
+          const fs = require("fs"), p = process.env.HOME + "/.spotify-discover/run-history.json";
+          const read = (f) => JSON.parse(fs.readFileSync(f)), cur = read(p), byId = new Map();
+          for (const h of [read("/tmp/h1.json"), read("/tmp/h2.json"), cur]) for (const r of h.runs) byId.set(r.id, r);
+          cur.runs = [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
+          fs.writeFileSync(p, JSON.stringify(cur, null, 2));
+          console.log("MERGED", cur.runs.length);
+          for (const r of cur.runs.slice(-5)) console.log("RUN", r.id, r.mode, r.tracks.length, r.tracks[0].artist);
+          '
+      - uses: actions/cache/save@v4
+        with:
+          path: ~/.spotify-discover
+          key: spotify-discover-v2-${{ github.run_id }}
