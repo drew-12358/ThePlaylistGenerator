@@ -747,6 +747,34 @@ function labelFor(artist, track) {
   return (track && trackLabels.get(fuzzyKey(artist, track))) || artistLabels.get(artist.toLowerCase()) || null;
 }
 
+// Heavy only: drop quiet songs by heavy bands, which band tags can't spot, using
+// ReccoBeats' free per-song energy score (0-1). Songs you labelled heavy stay,
+// as do songs it has no score for; if the service is down, nothing is dropped.
+// ponytail: fixed cutoff. 0.5 drops about 1 in 8 heavy songs along with the
+// quiet ones. Energy isn't heaviness: Filter's Take a Picture scores 0.78.
+const MIN_HEAVY_ENERGY = 0.5;
+async function dropLowEnergy(tracks) {
+  const energy = new Map();
+  try {
+    for (let i = 0; i < tracks.length; i += 40) {
+      const ids = tracks.slice(i, i + 40).map((t) => t.uri.split(":").pop());
+      const res = await fetch(`https://api.reccobeats.com/v1/audio-features?ids=${ids.join(",")}`, { signal: AbortSignal.timeout(20000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      for (const f of (await res.json()).content || []) energy.set(f.href.split("/").pop(), f.energy);
+    }
+  } catch (e) {
+    log(`Energy check incomplete: ReccoBeats failed (${e.message})`);
+  }
+  const kept = tracks.filter((t) => {
+    const e = energy.get(t.uri.split(":").pop());
+    if (!(e < MIN_HEAVY_ENERGY) || trackLabels.get(fuzzyKey(t.artist, t.name)) === "heavy") return true;
+    log(`  Too quiet for Heavy: ${t.artist} — ${t.name} (energy ${e.toFixed(2)})`);
+    return false;
+  });
+  log(`Energy check: ${energy.size} of ${tracks.length} songs scored, ${tracks.length - kept.length} dropped`);
+  return kept;
+}
+
 // Returns true (heavy), false (chill), or null for a song labelled "none",
 // which belongs in neither.
 function isHeavyTagged(tags, blocklist, artist, track) {
@@ -3024,6 +3052,8 @@ async function main() {
       log(`Vocal range: ${known} measured in range, ${outOfRange.length} dropped as out of range, ${candidateTracks.length - known} unknown`);
       for (const o of outOfRange.slice(0, 10)) log(`  out of range: ${o}`);
     }
+
+    if (mode === "hard") candidateTracks = await dropLowEnergy(candidateTracks);
 
     log(`${candidateTracks.length} candidates survived`);
 
